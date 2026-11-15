@@ -5,7 +5,7 @@ for the youtube-to-skill converter.
 
 Requires: yt-dlp on PATH (https://github.com/yt-dlp/yt-dlp)
 
-Outputs (in --workdir, default <tempdir>/yt_skill_work):
+Outputs (in --workdir, default unique <tempdir>/yt_skill_work.*):
   full_text.txt   — combined transcripts of all videos, with per-video headers,
                     YouTube chapter markers inlined as '## CHAPTER:' lines,
                     and [H:MM:SS] paragraph timestamps.
@@ -204,7 +204,7 @@ def main():
     if not args.urls:
         ap.error("at least one URL is required (or use --search / --check)")
 
-    workdir = Path(args.workdir) if args.workdir else Path(tempfile.gettempdir()) / "yt_skill_work"
+    workdir = Path(args.workdir) if args.workdir else Path(tempfile.mkdtemp(prefix="yt_skill_work."))
     workdir.mkdir(parents=True, exist_ok=True)
 
     video_urls = []

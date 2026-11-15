@@ -75,8 +75,14 @@ Store as `VIDEO_TYPE` (`technical` / `conceptual`) — it drives the Step 7 budg
 ## Step 2 — Fetch transcript(s)
 
 ```bash
-python3 scripts/fetch_transcript.py <INPUT_URLS> --lang <LANG> --workdir "${TMPDIR:-/tmp}/yt_skill_work"
+YT_SKILL_WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/yt_skill_work.XXXXXX") || exit 1
+printf '%s\n' "$YT_SKILL_WORKDIR"
+python3 scripts/fetch_transcript.py <INPUT_URLS> --lang <LANG> --workdir "$YT_SKILL_WORKDIR"
 ```
+
+Keep the returned absolute directory for this run and pass it to every step. If tool
+calls do not share shell variables, use that exact path explicitly. Never reuse another
+run's directory.
 
 Produces in the workdir:
 - `full_text.txt` — all transcripts, per-video headers, `## CHAPTER:` markers from YouTube chapter data, `[H:MM:SS]` paragraph timestamps.
@@ -100,9 +106,9 @@ Input ≈ `estimated_tokens` × 1.3; output ≈ chapters × per-chapter budget (
 
 For long playlists/courses, don't `Read` all of `full_text.txt`. Probe it:
 ```bash
-grep -n "^=== VIDEO:\|^## CHAPTER:" "$WORKDIR/full_text.txt"   # structure map
-sed -n '<start>,<end>p' "$WORKDIR/full_text.txt"               # one section
-grep -c -i "<framework name>" "$WORKDIR/full_text.txt"         # verify before claiming
+grep -n "^=== VIDEO:\|^## CHAPTER:" "$YT_SKILL_WORKDIR/full_text.txt"   # structure map
+sed -n '<start>,<end>p' "$YT_SKILL_WORKDIR/full_text.txt"               # one section
+grep -c -i "<framework name>" "$YT_SKILL_WORKDIR/full_text.txt"         # verify before claiming
 ```
 
 ## Step 2.7 — Optional visual pass (slides / on-screen code / diagrams)
@@ -113,7 +119,7 @@ Offer whenever `VIDEO_TYPE=technical`, the video is slide-driven, or the user as
 
 If yes, per video:
 ```bash
-python3 scripts/extract_frames.py "<url>" --workdir "${TMPDIR:-/tmp}/yt_skill_work" --max-frames 60
+python3 scripts/extract_frames.py "<url>" --workdir "$YT_SKILL_WORKDIR" --max-frames 60
 ```
 Requires ffmpeg (`--check` prints install hints). Produces `frames_<id>/f*.jpg` + `frames.json` (`[{file, t_seconds, ts}]`).
 
@@ -285,8 +291,11 @@ Built from <manual|auto> captions<, + visual pass (<N> frames transcribed) | ; v
 
 ## Step 10 — Cleanup and report
 
+After successful delivery, remove only this run's directory. Retain it on failure for
+diagnosis and report its path. Confirm the target is the directory allocated above.
+
 ```bash
-rm -rf "${TMPDIR:-/tmp}/yt_skill_work"
+test -n "$YT_SKILL_WORKDIR" && rm -rf -- "$YT_SKILL_WORKDIR"
 ```
 
 Report: skill path, source video(s) with runtime, files generated with approximate token sizes, usage examples ("ask <skill_name> about <topic>"), and a reminder that the session must be restarted for the new skill to load.
