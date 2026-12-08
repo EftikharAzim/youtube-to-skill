@@ -32,6 +32,7 @@ Every extracted claim carries the timestamp where the speaker states it, and eac
 | You say | What happens |
 |---|---|
 | "What does this talk say about leader election? \<url\>" | Answers in-chat with timestamps. No files. |
+| "What changed on screen around 18:40? \<url\>" | Samples the relevant interval and links the frames used in the answer to their original video times. |
 | "Find videos about Raft consensus" | Searches YouTube, shows title/channel/duration/views, you pick. |
 | "Watch videos about X" | Picks the top 2–3 talks itself and answers from their transcripts. |
 | `/youtube-to-skill <url>` | Full conversion: content-type question → cost estimate → generates the skill. |
@@ -107,9 +108,14 @@ Both scripts work standalone if you just want transcripts or keyframes:
 python3 scripts/fetch_transcript.py "https://youtube.com/watch?v=..." --lang en
 python3 scripts/fetch_transcript.py --search "raft consensus" --max-results 8
 python3 scripts/extract_frames.py "https://youtube.com/watch?v=..." --max-frames 60
+python3 scripts/extract_frames.py "https://youtube.com/watch?v=..." --start 18:35 --end 18:45 --max-frames 4
 ```
 
-Useful flags: `--lang` (caption language), `--max-videos` (playlist cap, default 25), `--scene` (scene-change threshold; raise to 0.4 for camera-cut-heavy talks, lower to 0.2 for screencasts), `--height` (frame resolution, default 720).
+`--start` and `--end` accept seconds, `M:SS`, or `H:MM:SS`. Either boundary can be omitted. The extractor requests that section from yt-dlp and samples up to six evenly spaced frames by default. The end time is exclusive. Each entry in `frames.json` includes the original video time and a clickable `url`. Whole-video extraction uses scene changes and defaults to a 60-frame cap.
+
+In `full_text.txt`, every caption cue carries its own timestamp and chapter changes start a new paragraph. Per-video metadata records the actual `caption_language`, whether the track was manual or automatic, and its `caption_status`. A missing language track is marked `unavailable`. If an advertised track cannot be downloaded or read, the result is `download_failed`.
+
+Other options include `--lang` for caption language, `--max-videos` for playlist size, `--scene` for the whole-video scene threshold, and `--height` for frame resolution.
 
 ## Limitations
 

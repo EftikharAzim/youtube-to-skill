@@ -3,7 +3,7 @@
 extract_frames.py — download a YouTube video at readable resolution and extract
 slide-change keyframes for the youtube-to-skill visual pass.
 
-Requires: yt-dlp AND ffmpeg on PATH.
+Requires yt-dlp, ffmpeg and ffprobe on PATH.
 
 The agent later Reads these frames as images and transcribes slides, on-screen
 code, tables, and diagrams into the generated chapter files.
@@ -13,9 +13,11 @@ Outputs (in --workdir/frames_<video_id>/):
   frames.json                 — [{file, t_seconds, ts}] mapping frames to timestamps
 
 Usage:
-  python3 extract_frames.py URL [--workdir DIR] [--height 720]
+  python3 extract_frames.py URL [--workdir DIR] [--height 720] [--start M:SS] [--end M:SS]
                             [--scene 0.30] [--max-frames 60] [--keep-video] [--check]
 """
+
+from __future__ import annotations
 
 import argparse
 import json
@@ -25,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlencode
 
 
 def die(msg: str, code: int = 1):
@@ -39,9 +42,19 @@ def fmt_ts(seconds: float) -> str:
     return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
 
 
+def timestamp(value: str) -> int:
+    if not re.fullmatch(r"\d+(?::[0-5]\d){0,2}", value):
+        raise argparse.ArgumentTypeError("use whole seconds, M:SS, or H:MM:SS")
+    seconds = 0
+    for part in value.split(":"):
+        seconds = seconds * 60 + int(part)
+    return seconds
+
+
 def check_env():
     ok = True
-    for tool, hint in (("yt-dlp", "brew install yt-dlp"), ("ffmpeg", "brew install ffmpeg")):
+    for tool, hint in (("yt-dlp", "brew install yt-dlp"), ("ffmpeg", "brew install ffmpeg"),
+                       ("ffprobe", "brew install ffmpeg")):
         path = shutil.which(tool)
         if path:
             print(f"{tool} : OK at {path}")
@@ -76,7 +89,7 @@ def probe_duration(video: Path) -> float | None:
         return None
 
 
-def download_video(url: str, height: int, workdir: Path) -> Path:
+def download_video(url: str, height: int, workdir: Path, start=0, end=None) -> Path:
     """Download video-only stream capped at `height` (no audio needed for frames).
 
     Verifies the download against yt-dlp's own reported duration and retries once
@@ -86,12 +99,20 @@ def download_video(url: str, height: int, workdir: Path) -> Path:
     6 frames of unrelated content).
     """
     expected = get_expected_duration(url)
+    section = []
+    if start or end is not None:
+        if expected is not None and start >= expected:
+            die("requested range starts beyond the video")
+        section = ["--download-sections", f"*{start}-{end if end is not None else 'inf'}",
+                   "--force-keyframes-at-cuts"]
+        if expected is not None:
+            expected = min(end, expected) - start if end is not None else expected - start
     fmt = f"bv*[height<={height}]/b[height<={height}]/bv*/b"
     out_tpl = str(workdir / "video_%(id)s.%(ext)s")
 
     for attempt in (1, 2):
         p = subprocess.run(
-            ["yt-dlp", "-f", fmt, "--no-playlist", "--no-warnings",
+            ["yt-dlp", "-f", fmt, "--no-playlist", "--no-warnings", *section,
              "--retries", "5", "--fragment-retries", "5",
              "-o", out_tpl, "--print", "after_move:filepath", "--no-simulate", url],
             capture_output=True, text=True)
@@ -120,17 +141,17 @@ def download_video(url: str, height: int, workdir: Path) -> Path:
     die("download failed after retry")
 
 
-def detect_frames(video: Path, frames_dir: Path, scene: float) -> list:
-    """Extract scene-change keyframes; return [(file, t_seconds)] from showinfo output."""
+def select_frames(video: Path, frames_dir: Path, selector: str) -> list:
+    """Pair every selected image with its decoded presentation timestamp."""
     frames_dir.mkdir(parents=True, exist_ok=True)
     p = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-i", str(video),
-         "-vf", f"select='eq(n,0)+gt(scene,{scene})',showinfo",
+        ["ffmpeg", "-hide_banner", "-nostdin", "-i", str(video),
+         "-vf", f"select='{selector}',showinfo",
          "-fps_mode", "vfr", "-q:v", "3", str(frames_dir / "f%04d.jpg")],
         capture_output=True, text=True)
     if p.returncode != 0:
         die(f"ffmpeg failed:\n{p.stderr.strip()[-800:]}")
-    times = [float(m) for m in re.findall(r"pts_time:([0-9]+\.?[0-9]*)", p.stderr)]
+    times = [float(m) for m in re.findall(r"\bpts_time:\s*([^\s]+)", p.stderr)]
     files = sorted(frames_dir.glob("f*.jpg"))
     if len(times) != len(files):
         die(f"ffmpeg wrote {len(files)} frames but showinfo reported {len(times)} timestamps — "
@@ -140,29 +161,13 @@ def detect_frames(video: Path, frames_dir: Path, scene: float) -> list:
 
 
 def uniform_sample(video: Path, frames_dir: Path, duration: float, count: int) -> list:
-    """Fallback: sample `count` frames evenly across the video's full duration.
-
-    The scene-change filter (detect_frames) has a known failure mode on some
-    streams where it fires a handful of times near frame 0 and then goes silent
-    for the rest of a long video (observed on a 66min lecture: 6 frames, all in
-    the first 6 seconds). When that happens, scene detection is silently useless
-    rather than loudly broken, so callers must check coverage and fall back.
-    """
+    """Select the first available frame in each time bucket, keeping its actual PTS."""
     for f in frames_dir.glob("f*.jpg"):
         f.unlink()
-    times = [round(duration * i / (count - 1), 1) for i in range(count)] if count > 1 else [0.0]
-    files = []
-    for i, t in enumerate(times, start=1):
-        out = frames_dir / f"f{i:04d}.jpg"
-        p = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", str(t), "-i", str(video),
-             "-frames:v", "1", "-q:v", "3", str(out)],
-            capture_output=True, text=True)
-        if p.returncode == 0 and out.exists():
-            files.append(out)
-        else:
-            times = times[:len(files)]
-    return list(zip(files, times[:len(files)]))
+    interval = duration / count
+    selector = (f"lt(t,{duration})*(isnan(prev_selected_t)"
+                f"+gt(floor(t/{interval}),floor(prev_selected_t/{interval})))")
+    return select_frames(video, frames_dir, selector)
 
 
 def subsample(frames: list, max_frames: int) -> list:
@@ -170,7 +175,8 @@ def subsample(frames: list, max_frames: int) -> list:
     if len(frames) <= max_frames:
         return frames
     n = len(frames)
-    keep_idx = sorted({round(i * (n - 1) / (max_frames - 1)) for i in range(max_frames)})
+    keep_idx = ([0] if max_frames == 1 else
+                sorted({round(i * (n - 1) / (max_frames - 1)) for i in range(max_frames)}))
     keep = [frames[i] for i in keep_idx]
     kept_files = {f for f, _ in keep}
     for f, _ in frames:
@@ -186,9 +192,10 @@ def main():
     ap.add_argument("--height", type=int, default=720,
                     help="max video height; 720 keeps on-screen code legible (default: 720)")
     ap.add_argument("--scene", type=float, default=0.30,
-                    help="scene-change threshold 0..1; lower = more frames (default: 0.30)")
-    ap.add_argument("--max-frames", type=int, default=60,
-                    help="cap on extracted frames; evenly subsampled if exceeded (default: 60)")
+                    help="whole-video scene-change threshold (default: 0.30)")
+    ap.add_argument("--max-frames", type=int, help="frame cap (default: 6 for a range, 60 otherwise)")
+    ap.add_argument("--start", type=timestamp, help="first source time, in seconds, M:SS or H:MM:SS")
+    ap.add_argument("--end", type=timestamp, help="exclusive end time in the same formats")
     ap.add_argument("--keep-video", action="store_true",
                     help="keep the downloaded video file after extraction")
     ap.add_argument("--check", action="store_true", help="verify environment and exit")
@@ -198,22 +205,39 @@ def main():
         check_env()
     if not args.url:
         ap.error("a video URL is required (or use --check)")
-    for tool in ("yt-dlp", "ffmpeg"):
+    ranged = args.start is not None or args.end is not None
+    start = args.start or 0
+    if args.end is not None and args.end <= start:
+        ap.error("--end must be later than --start")
+    if args.max_frames is None:
+        args.max_frames = 6 if ranged else 60
+    if args.max_frames < 1:
+        ap.error("--max-frames must be at least 1")
+    for tool in ("yt-dlp", "ffmpeg", "ffprobe"):
         if not shutil.which(tool):
             die(f"{tool} not found on PATH (run with --check for install hints)")
 
-    workdir = Path(args.workdir) if args.workdir else Path(tempfile.gettempdir()) / "yt_skill_work"
+    workdir = Path(args.workdir) if args.workdir else Path(tempfile.mkdtemp(prefix="yt_skill_work."))
     workdir.mkdir(parents=True, exist_ok=True)
+    if ranged:
+        workdir = Path(tempfile.mkdtemp(prefix="clip-", dir=workdir))
 
     print("Downloading video stream…", file=sys.stderr)
-    video = download_video(args.url, args.height, workdir)
+    video = download_video(args.url, args.height, workdir, start, args.end)
     vid_id = re.sub(r"^video_|\.[^.]+$", "", video.name)
     frames_dir = workdir / f"frames_{vid_id}"
 
     duration = probe_duration(video) or 0.0
 
-    print("Detecting scene changes…", file=sys.stderr)
-    frames = detect_frames(video, frames_dir, args.scene)
+    if ranged:
+        if duration <= 0:
+            die("could not measure the downloaded clip")
+        if args.end is not None:
+            duration = min(duration, args.end - start)
+        frames = uniform_sample(video, frames_dir, duration, args.max_frames)
+    else:
+        print("Detecting scene changes…", file=sys.stderr)
+        frames = select_frames(video, frames_dir, f"eq(n,0)+gt(scene,{args.scene})")
     total_detected = len(frames)
     fallback_used = False
 
@@ -224,19 +248,25 @@ def main():
     last_t = max((t for _, t in frames), default=0.0)
     coverage_ratio = (last_t / duration) if duration else 1.0
     too_sparse = duration > 300 and len(frames) < max(3, round(duration / 600))
-    if duration > 60 and (too_sparse or coverage_ratio < 0.5):
+    if not ranged and duration > 60 and (too_sparse or coverage_ratio < 0.5):
         print(f"WARNING: scene detection only found {total_detected} frame(s) covering "
               f"{coverage_ratio:.0%} of the {duration:.0f}s video — falling back to uniform "
               f"time-sampling instead of trusting sparse/clustered scene-change output.",
               file=sys.stderr)
         target = min(args.max_frames, max(10, round(duration / 90)))
         frames = uniform_sample(video, frames_dir, duration, target)
-        total_detected = len(frames)
         fallback_used = True
 
     frames = subsample(frames, args.max_frames)
 
-    index = [{"file": str(f), "t_seconds": round(t, 1), "ts": fmt_ts(t)} for f, t in frames]
+    if not frames:
+        die("no decodable frames in the requested interval")
+    index = []
+    for path, relative in frames:
+        t = start + relative
+        query = urlencode({"v": vid_id, "t": f"{int(t)}s"})
+        index.append({"file": str(path), "t_seconds": t, "ts": fmt_ts(t),
+                      "url": f"https://www.youtube.com/watch?{query}"})
     (frames_dir / "frames.json").write_text(json.dumps(index, indent=2), encoding="utf-8")
 
     if not args.keep_video:

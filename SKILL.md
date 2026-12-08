@@ -29,7 +29,7 @@ Conference talks, lecture series, and course playlists contain crystallized expe
 
 Route by intent — **default to the lightest mode that answers the user**:
 
-0. **Quick Watch** — user shares a URL with a question or casual intent ("what does this video say about X?", "summarize this talk") and has NOT asked for a skill. Run Step 2 only (fetch transcript), probe it (Step 2.6 style), and answer **in the conversation** with `(H:MM:SS)` timestamps. No files, no content-type question, no cost ceremony. If the answer hinges on visuals, offer the frame extractor for the relevant range. End by offering: "Want this as a permanent skill? The transcript is already fetched." — if yes, continue at Step 2.5 with the existing workdir.
+0. **Quick Watch** — for a question about a video, fetch the transcript (Step 2), find the supporting cues (Step 2.6), and answer in chat with timestamps. When the user asks about something on screen, inspect the relevant range (Step 2.7), even if captions are unavailable. For a transcript question with a visual gap, offer that focused lookup. If the user later asks for a permanent skill, reuse the workdir and continue at Step 2.5.
 
 0.5. **Search / Discover** — user has a topic but no URL ("find/watch videos about X"):
    ```bash
@@ -88,7 +88,7 @@ Produces in the workdir:
 - `full_text.txt` — all transcripts, per-video headers, `## CHAPTER:` markers from YouTube chapter data, `[H:MM:SS]` paragraph timestamps.
 - `metadata.json` — per-video title/channel/duration/chapters/caption-kind (manual vs auto)/word counts + totals.
 
-Read `metadata.json`. **If any video used `"captions": "auto"`, tell the user** transcript quality is auto-caption grade and technical terms will need correction. If a video has `"captions": null`, report it as skipped and continue with the rest.
+Read `metadata.json`. Report the actual `caption_language` and flag auto-captions when interpreting technical terms. For skipped videos, distinguish `unavailable` (no matching track) from `download_failed` (a matching track could not be retrieved or read). Use the cue timestamp beside the words supporting a claim. If the available cues and frames do not answer the question, say which part remains unknown.
 
 ## Step 2.5 — Pre-flight cost estimate
 
@@ -112,6 +112,14 @@ grep -c -i "<framework name>" "$YT_SKILL_WORKDIR/full_text.txt"         # verify
 ```
 
 ## Step 2.7 — Optional visual pass (slides / on-screen code / diagrams)
+
+For a question about a specific on-screen moment, use a short interval around it. A request to inspect what changed on screen calls for the visual pass directly. For example:
+
+```bash
+python3 scripts/extract_frames.py "<url>" --workdir "$YT_SKILL_WORKDIR" --start 18:35 --end 18:45 --max-frames 4
+```
+
+Open the index at the path printed in `index`. Compare the actual images and cite each relevant frame using its `url`, which points to the original video. A range samples up to six moments by default. If a transition falls between samples, narrow the interval or request more frames. For a whole talk, use the scene-change workflow below.
 
 Offer whenever `VIDEO_TYPE=technical`, the video is slide-driven, or the user asks for visuals:
 

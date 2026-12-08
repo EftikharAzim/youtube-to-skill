@@ -19,7 +19,8 @@ class TestWorkdir(unittest.TestCase):
              patch.object(ft.shutil, "which", return_value="yt-dlp"), \
              patch.object(ft, "list_videos", return_value=["https://example.test/video"]), \
              patch.object(ft, "get_info", return_value={"id": "fixture", "title": "Fixture"}), \
-             patch.object(ft, "download_captions", return_value=(FIXTURE, "manual")), \
+             patch.object(ft, "download_captions", return_value=ft.CaptionTrack(
+                 ft.parse_json3(FIXTURE), "manual", "en")), \
              contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
             ft.main()
         return Path(json.loads(output.getvalue())["workdir"])

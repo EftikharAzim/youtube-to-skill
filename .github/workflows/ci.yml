@@ -28,7 +28,7 @@ jobs:
       - run: pip install yt-dlp
       - run: python scripts/fetch_transcript.py --check
       - run: python scripts/extract_frames.py --check
-      - run: python tests/test_parse.py
+      - run: python -m unittest discover -s tests -v
 
   # Scripts themselves claim Python 3.8+ (yt-dlp/ffmpeg are external binaries,
   # so only the parser tests run here).
@@ -39,4 +39,4 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.8"
-      - run: python tests/test_parse.py
+      - run: python -m unittest discover -s tests -v
