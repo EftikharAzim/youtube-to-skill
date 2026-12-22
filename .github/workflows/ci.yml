@@ -33,7 +33,7 @@ jobs:
   # Scripts themselves claim Python 3.8+ (yt-dlp/ffmpeg are external binaries,
   # so only the parser tests run here).
   oldest-python:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
