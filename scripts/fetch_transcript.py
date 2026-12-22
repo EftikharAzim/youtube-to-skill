@@ -53,6 +53,30 @@ def fmt_ts(seconds: float) -> str:
     return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
 
 
+def chapters_from_description(description):
+    chapters = []
+    for line in (description or "").splitlines():
+        parts = line.strip().lstrip("-*• ").split(None, 1)
+        if len(parts) != 2:
+            continue
+        bits = parts[0].strip("[]").split(":")
+        title = parts[1].lstrip("-–—: ").strip()
+        if len(bits) not in (2, 3) or not title or not all(bit.isdigit() for bit in bits):
+            continue
+        values = [int(bit) for bit in bits]
+        if values[-1] > 59 or (len(values) == 3 and values[1] > 59):
+            continue
+        start = values[0] * 60 + values[1] if len(values) == 2 else values[0] * 3600 + values[1] * 60 + values[2]
+        if chapters and start <= chapters[-1]["start_time"]:
+            return []
+        chapters.append({"start_time": start, "title": title})
+    return chapters if len(chapters) >= 2 else []
+
+
+def info_chapters(info):
+    return info.get("chapters") or chapters_from_description(info.get("description"))
+
+
 def run(cmd: list) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True)
 
@@ -167,7 +191,7 @@ def download_captions(url, info, lang, workdir, cookies_from_browser=None):
                             break
                 if path is not None:
                     try:
-                        chapters = info.get("chapters") or []
+                        chapters = info_chapters(info)
                         events = parse_subtitle_file(
                             path, sorted(ch["start_time"] for ch in chapters)
                         )
@@ -344,7 +368,7 @@ def events_to_paragraphs(events: list, chapter_starts=(), mark_cues=False) -> li
 def render_video(info: dict, paras: list, kind: str) -> str:
     """One video's section of full_text.txt, with chapter markers inlined."""
     title = info.get("title", "Untitled")
-    chapters = info.get("chapters") or []
+    chapters = info_chapters(info)
     lines = [
         "=" * 78,
         f"=== VIDEO: {title}",
@@ -498,7 +522,7 @@ def main():
         vid, title = info.get("id", f"v{i}"), info.get("title", "Untitled")
         print(f"[{i}/{len(work_items)}] {title}", file=sys.stderr)
 
-        chapters = info.get("chapters") or []
+        chapters = info_chapters(info)
         source = {"id": vid, "title": title, "url": info.get("webpage_url", vurl),
                   "channel": info.get("uploader"), "duration_s": info.get("duration"),
                   "captions": None, "caption_language": None, "words": 0,
