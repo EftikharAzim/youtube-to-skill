@@ -97,14 +97,23 @@ def list_videos(url: str, max_videos: int) -> list:
 def get_info(url: str) -> dict:
     p = run(["yt-dlp", "-J", "--no-playlist", "--no-warnings", url])
     if p.returncode != 0:
-        die(f"yt-dlp could not fetch metadata for {url}\n{p.stderr.strip()[-800:]}")
-    return json.loads(p.stdout)
+        raise MetadataFetchError(
+            f"yt-dlp could not fetch metadata for {url}: {p.stderr.strip()[-800:]}"
+        )
+    try:
+        return json.loads(p.stdout)
+    except json.JSONDecodeError as exc:
+        raise MetadataFetchError(f"yt-dlp returned invalid JSON for {url}: {exc}")
 
 
 class CaptionTrack(NamedTuple):
     events: list
     kind: str
     language: str
+
+
+class MetadataFetchError(Exception):
+    pass
 
 
 class CaptionDownloadError(Exception):
@@ -262,7 +271,24 @@ def main():
 
     sections, sources = [], []
     for i, vurl in enumerate(video_urls, 1):
-        info = get_info(vurl)
+        try:
+            info = get_info(vurl)
+        except MetadataFetchError as exc:
+            sources.append({
+                "id": f"v{i}",
+                "title": None,
+                "url": vurl,
+                "channel": None,
+                "duration_s": None,
+                "captions": None,
+                "caption_language": None,
+                "caption_status": "metadata_failed",
+                "caption_error": str(exc),
+                "words": 0,
+                "chapters": [],
+            })
+            print(f"[{i}/{len(video_urls)}] SKIPPED ({vurl}): {exc}", file=sys.stderr)
+            continue
         vid, title = info.get("id", f"v{i}"), info.get("title", "Untitled")
         print(f"[{i}/{len(video_urls)}] {title}", file=sys.stderr)
 
@@ -292,8 +318,10 @@ def main():
     full_text.write_text("\n".join(sections), encoding="utf-8")
 
     total_words = sum(s["words"] for s in sources)
+    skipped_sources = sum(1 for s in sources if s.get("caption_status") != "ok")
     meta = {
         "total_sources": len(sources),
+        "skipped_sources": skipped_sources,
         "total_words": total_words,
         "estimated_tokens": int(total_words * 1.35),
         "total_duration_s": sum(s.get("duration_s") or 0 for s in sources),
@@ -307,7 +335,8 @@ def main():
         die(f"no transcripts fetched; per-video results: {workdir / 'metadata.json'}")
 
     print(json.dumps({"workdir": str(workdir), "videos": len(sources),
-                      "words": total_words, "estimated_tokens": meta["estimated_tokens"]}))
+                      "skipped": skipped_sources, "words": total_words,
+                      "estimated_tokens": meta["estimated_tokens"]}))
 
 
 if __name__ == "__main__":

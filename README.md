@@ -1,108 +1,134 @@
 # youtube-to-skill
 
-A [Claude Code](https://claude.com/claude-code) skill that turns YouTube videos and playlists into structured, reusable agent skills — or just answers questions about a video without creating any files.
+[![CI](https://github.com/EftikharAzim/youtube-to-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/EftikharAzim/youtube-to-skill/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/EftikharAzim/youtube-to-skill)](https://github.com/EftikharAzim/youtube-to-skill/releases/latest)
+[![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-It fetches transcripts with yt-dlp (manual subtitles preferred, auto-captions as fallback), maps YouTube chapter markers to sections, and optionally extracts slide keyframes with ffmpeg so the agent can read on-screen code, tables, and diagrams that never appear in a transcript.
+An open [Agent Skills](https://agentskills.io) skill that turns YouTube videos and playlists into structured, reusable knowledge bases for Codex, Claude Code, Cursor, GitHub Copilot CLI, Antigravity, and other `SKILL.md`-compatible agents. It can also answer questions about a video in chat without saving any files.
+
+It fetches transcripts with `yt-dlp` (manual subtitles preferred, auto-captions as fallback), maps YouTube chapter markers to sections, and optionally extracts slide keyframes with `ffmpeg` so your agent can read on-screen code, tables, and diagrams that never appear in speech.
 
 ## Why
 
-A conference talk or lecture series you watched last month is gone from working memory. Any chat assistant can summarize a video on demand, but a summary is ephemeral prose — you re-read it top to bottom, and it dies in the chat history. A skill is a file your coding agent loads on demand while you work: ask about one concept and it pulls the one chapter that covers it, cites the timestamp where the speaker said it, and links you to that exact second of the video. A twelve-lecture course costs you one chapter per question, not the whole course.
+A conference talk or lecture playlist you watched last month leaves working memory fast. Asking a chat assistant to summarize a video creates disposable prose you have to re-read, and pasting a full transcript burns tokens on every question.
 
-Transcripts alone also lose whatever was on screen. The optional visual pass reads slide keyframes, so the code, tables, and diagrams a speaker showed — but never spoke aloud — end up in the chapters too.
+A generated skill stays on disk as structured files your agent loads on demand. Ask about one concept and it reads the single chapter covering that concept, cites the timestamp, and links to that moment in the video.
 
-Convert a playlist once; from then on your agent answers from it, with sources.
-
-## What it produces
-
-A skill in the same shape as [book-to-skill](https://github.com/virgiliojr94/book-to-skill) output, so book-derived and video-derived knowledge bases read identically:
-
-```
+```text
 yt-speaker-topic/
 ├── SKILL.md          core frameworks, chapter index, topic index
 ├── chapters/         one file per video (playlists) or per chapter marker
 ├── glossary.md       terms with definitions, cited (ch N, H:MM:SS)
-├── patterns.md       techniques with when-to-use / how / trade-offs
+├── patterns.md       techniques with when-to-use, how, and trade-offs
 └── cheatsheet.md     decision rules, thresholds, trade-off tables
 ```
 
-Every extracted claim carries the timestamp where the speaker states it, and each chapter links to `<url>&t=<seconds>s` so you can jump to the source moment.
+The output matches [book-to-skill](https://github.com/virgiliojr94/book-to-skill) (MIT), so book-derived and video-derived skills share one layout.
 
-## Usage
+## See a real output
 
-| You say | What happens |
-|---|---|
-| "What does this talk say about leader election? \<url\>" | Answers in-chat with timestamps. No files. |
-| "What changed on screen around 18:40? \<url\>" | Samples the relevant interval and links the frames used in the answer to their original video times. |
-| "Find videos about Raft consensus" | Searches YouTube, shows title/channel/duration/views, you pick. |
-| "Watch videos about X" | Picks the top 2–3 talks itself and answers from their transcripts. |
-| `/youtube-to-skill <url>` | Full conversion: content-type question → cost estimate → generates the skill. |
-| `/youtube-to-skill <playlist-url> my-slug` | Same, each playlist video becomes one chapter. |
-| "Add this video to yt-my-course: \<url\>" | Appends new chapters to an existing generated skill. |
+Browse the complete sample built from Vladislav Shpilevoy's CC BY 4.0 FOSDEM 2026 talk, *An Efficient Git Workflow For High-Stakes Projects* (44:55):
 
-Conversion always shows a token-cost estimate and waits for confirmation before generating anything. After a conversion, restart Claude Code to load the new skill.
+- Entry file: [examples/yt-shpilevoy-atomic-git/SKILL.example.md](examples/yt-shpilevoy-atomic-git/SKILL.example.md)
+- Details and licensing note: [examples/README.md](examples/README.md)
 
-## Requirements
+Excerpt from `chapters/ch01-context-and-atomic-commits.md`:
 
-- Claude Code
-- Python 3.8+
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) — transcript fetching and search
-- [ffmpeg](https://ffmpeg.org/) — only for the optional visual pass
+```markdown
+- **Commits as functions** (13:50–14:29): Treat every commit like a well-designed
+  function. Old codebase = input, diff = body, commit title and message = function
+  name and contract, new codebase = output. Keep it small, single-purpose, and
+  readable from its name.
+```
 
-The scripts are standard-library-only Python; there is nothing to `pip install` for the skill itself.
+Measured token footprint for that single 44:55 talk (using the same `words × 1.35` estimate as `scripts/fetch_transcript.py`):
+
+| Loaded context | Words | Est. tokens | vs raw transcript |
+|---|---:|---:|---:|
+| Full raw VTT transcript (411 cues) | 7,235 | ~9,767 | 1.0× |
+| `SKILL.example.md` + 1 average chapter | 1,312 | ~1,771 | **5.5× smaller** |
+| `SKILL.example.md` + smallest / largest chapter | 1,240–1,399 | ~1,674–1,888 | 5.2×–5.8× smaller |
+| All 8 generated files combined | 4,328 | ~5,842 | 1.7× smaller |
+
+The 5.5× reduction comes from a single 45-minute talk. On multi-lecture playlists, answering one question still loads `SKILL.md` plus the matching chapter instead of hours of raw transcripts.
 
 ## Install
 
-### macOS
+### 1. Add the skill
+
+Quickest cross-agent install via the `skills` CLI:
 
 ```sh
-brew install yt-dlp ffmpeg
+npx skills add EftikharAzim/youtube-to-skill
+```
+
+Or clone directly into your agent's skills directory:
+
+```sh
+# Codex / cross-agent standard
+git clone https://github.com/EftikharAzim/youtube-to-skill ~/.agents/skills/youtube-to-skill
+
+# Claude Code
 git clone https://github.com/EftikharAzim/youtube-to-skill ~/.claude/skills/youtube-to-skill
+
+# GitHub Copilot CLI
+git clone https://github.com/EftikharAzim/youtube-to-skill ~/.copilot/skills/youtube-to-skill
 ```
 
-### Linux
+Cursor, Antigravity, and other Agent Skills hosts also read standard `SKILL.md` folders (`~/.agents/skills/` or their configured skill directory).
 
-Install ffmpeg from your distribution; install yt-dlp via pipx (distro packages of yt-dlp go stale quickly, and a stale yt-dlp stops working against YouTube):
+### 2. Install external tools
+
+`scripts/` uses only the Python 3.8+ standard library. There is nothing to `pip install` for the skill itself, only the external media tools:
+
+- **macOS:** `brew install yt-dlp ffmpeg`
+- **Debian/Ubuntu:** `sudo apt install ffmpeg pipx && pipx install yt-dlp` (distro `yt-dlp` packages go stale quickly)
+- **Fedora:** `sudo dnf install ffmpeg pipx && pipx install yt-dlp`
+- **Arch:** `sudo pacman -S ffmpeg yt-dlp`
+- **Windows (Git Bash / PowerShell):** `winget install yt-dlp.yt-dlp Gyan.FFmpeg`
+
+`ffmpeg` is only required for the optional visual pass.
+
+### 3. Verify setup
+
+Restart your agent so it discovers the new skill, then run:
 
 ```sh
-# Debian/Ubuntu
-sudo apt install ffmpeg pipx && pipx install yt-dlp
-# Fedora (ffmpeg via RPM Fusion)
-sudo dnf install ffmpeg pipx && pipx install yt-dlp
-# Arch
-sudo pacman -S ffmpeg yt-dlp
-
-git clone https://github.com/EftikharAzim/youtube-to-skill ~/.claude/skills/youtube-to-skill
+python3 ~/.agents/skills/youtube-to-skill/scripts/fetch_transcript.py --check
+python3 ~/.agents/skills/youtube-to-skill/scripts/extract_frames.py --check
 ```
 
-### Windows
+Replace `~/.agents/skills/` with `~/.claude/skills/` or `~/.copilot/skills/` if you cloned there. Developed on macOS; CI runs environment checks and offline tests on Linux, macOS, and Windows (plus Python 3.8 parser tests).
 
-Claude Code on Windows runs shell commands through Git Bash, which this skill's commands are written for. Install the tools with winget (or scoop/choco), then clone into your profile:
+## Usage
 
-```powershell
-winget install yt-dlp.yt-dlp Gyan.FFmpeg
-git clone https://github.com/EftikharAzim/youtube-to-skill "$env:USERPROFILE\.claude\skills\youtube-to-skill"
-```
+Works with natural language in any supported agent, or via `/youtube-to-skill` in hosts that expose slash commands for skills.
 
-Make sure `python3`, `yt-dlp`, and `ffmpeg` resolve inside Git Bash (`where yt-dlp` in a new terminal after install).
+| You ask | What happens |
+|---|---|
+| "What does this talk say about leader election? `<url>`" | Answers in chat with timestamps. Creates no files. |
+| "What changed on screen around 18:40? `<url>`" | Samples that time range and links each frame to its original timestamp. |
+| "Find videos about Raft consensus" | Searches YouTube and prints title, channel, duration, views, and URL. |
+| "Watch videos about X" | Picks 2–3 talks and answers from their transcripts. |
+| "Turn this video into a skill: `<url>`" (or `/youtube-to-skill <url>`) | Runs content-type check, shows token estimate, then generates the skill. |
+| "Turn this playlist into a skill called `my-slug`: `<playlist-url>`" | Each playlist video becomes one chapter. |
+| "Add this video to `yt-my-course`: `<url>`" | Appends new chapters and merges supporting files. |
 
-### Verify (all platforms)
-
-Restart Claude Code, then:
-
-```sh
-python3 ~/.claude/skills/youtube-to-skill/scripts/fetch_transcript.py --check
-python3 ~/.claude/skills/youtube-to-skill/scripts/extract_frames.py --check
-```
-
-Developed on macOS. CI runs the environment checks and parser tests on Linux, macOS, and Windows; full conversions have only been exercised on macOS. Reports welcome.
+Full conversions always show a token-cost estimate and wait for confirmation before writing files.
 
 ## How it works
 
-1. **Transcript** — `scripts/fetch_transcript.py` resolves the URL (video, playlist, or `--search "query"`), downloads json3 captions via yt-dlp, and writes a single `full_text.txt` with per-video headers, `## CHAPTER:` markers taken from YouTube's own chapter data, and `[H:MM:SS]` paragraph timestamps, plus a `metadata.json` with word/token counts and whether captions were manual or auto.
-2. **Visual pass (optional)** — `scripts/extract_frames.py` downloads the video stream (720p by default, video-only), runs ffmpeg scene-change detection to grab one keyframe per slide/screen transition, and writes `frames.json` mapping frames to timestamps. The agent reads the frames as images and transcribes code, tables, and diagrams into the chapters. When a slide and the auto-caption disagree on a term, the slide wins.
-3. **Generation** — the agent analyzes structure (playlist videos → chapters; else YouTube chapter markers; else topic-shift segmentation), then writes the skill files under explicit per-chapter token budgets. Long transcripts are probed with grep/sed rather than loaded whole.
+1. **Transcript (`scripts/fetch_transcript.py`)** resolves a video, playlist, or `--search "query"`, downloads `json3` captions with `yt-dlp`, and writes `full_text.txt` (per-video headers, `## CHAPTER:` markers, per-cue timestamps) plus `metadata.json` (`caption_language`, `manual` vs `auto`, word/token counts, and `caption_status`).
+   If one video in a playlist fails, the run records its status and continues with the rest:
+   - `unavailable`: no matching caption track advertised
+   - `download_failed`: an advertised track could not be downloaded or parsed
+   - `metadata_failed`: the video is private, deleted, age-restricted, or unreadable
+   The script exits non-zero only if zero transcripts succeed, after writing `metadata.json`.
+2. **Optional visual pass (`scripts/extract_frames.py`)** downloads the video stream (720p video-only by default), extracts scene-change keyframes via `ffmpeg`, verifies downloaded duration against `yt-dlp`, and falls back to uniform sampling if scene detection clusters near frame 0. Ranged mode (`--start` / `--end`) fetches only the requested interval.
+3. **Generation (`SKILL.md`)** maps playlist videos or YouTube chapters to chapter files and enforces explicit token budgets. Long transcripts are probed with `grep` and `sed` instead of loaded whole.
 
-Both scripts work standalone if you just want transcripts or keyframes:
+Both scripts also run standalone:
 
 ```sh
 python3 scripts/fetch_transcript.py "https://youtube.com/watch?v=..." --lang en
@@ -111,30 +137,30 @@ python3 scripts/extract_frames.py "https://youtube.com/watch?v=..." --max-frames
 python3 scripts/extract_frames.py "https://youtube.com/watch?v=..." --start 18:35 --end 18:45 --max-frames 4
 ```
 
-`--start` and `--end` accept seconds, `M:SS`, or `H:MM:SS`. Either boundary can be omitted. The extractor requests that section from yt-dlp and samples up to six evenly spaced frames by default. The end time is exclusive. Each entry in `frames.json` includes the original video time and a clickable `url`. Whole-video extraction uses scene changes and defaults to a 60-frame cap.
-
-In `full_text.txt`, every caption cue carries its own timestamp and chapter changes start a new paragraph. Per-video metadata records the actual `caption_language`, whether the track was manual or automatic, and its `caption_status`. A missing language track is marked `unavailable`. If an advertised track cannot be downloaded or read, the result is `download_failed`.
-
-Other options include `--lang` for caption language, `--max-videos` for playlist size, `--scene` for the whole-video scene threshold, and `--height` for frame resolution.
+Other flags: `--max-videos` (default 25), `--scene` (default `0.30`), `--height` (default `720`), `--workdir`, and `--keep-video`.
 
 ## Limitations
 
-- **No captions, no transcript.** Videos without manual or auto captions are skipped. Whisper transcription is not included.
-- **Auto-captions garble technical terms.** The workflow corrects errors that context makes certain and marks ambiguous ones `(sp?)`, but treat auto-caption-derived glossaries with some suspicion. `metadata.json` tells you which kind you got.
-- **Visuals cost tokens.** The visual pass reads each frame as an image (~1.2K tokens per frame, typically 30–60 frames per talk). It is opt-in and priced in the pre-flight estimate.
-- **Slide legibility depends on the source.** Full-screen slides and screencasts read cleanly at 720p; small picture-in-picture slide insets in older webcasts may not.
-- **yt-dlp decays.** YouTube changes break it periodically; keep it updated.
-- **Scale.** Single talks and courses up to ~25 videos convert in one session (the playlist cap defaults to 25; raise with `--max-videos`). Longer playlists work in batches via the update mode, but fetching captions for very many videos in one run may hit YouTube rate limiting, and generation cost grows linearly with runtime — roughly 12–15K tokens of transcript per hour of speech before generation overhead.
-- **Format matters.** Structured material (lectures, conference talks, courses) extracts well. Conversational content — podcasts, interviews, vlogs — yields thin skills, because there is little named structure to extract. Private, members-only, and age-restricted videos are not supported.
+- **No captions, no transcript.** Videos without manual or auto captions are skipped. Whisper transcription is not bundled.
+- **Auto-captions garble technical terms.** Obvious errors are corrected from context and ambiguous ones are marked `(sp?)`. Check `metadata.json` for `manual` vs `auto`.
+- **Visuals cost tokens.** Reading each frame costs roughly 1.2K tokens (typically 30–60 frames per talk). It is opt-in and included in the pre-flight estimate.
+- **Slide legibility varies.** Full-screen slides and screencasts read cleanly at 720p; tiny picture-in-picture insets may not.
+- **`yt-dlp` needs updates.** YouTube changes break old releases periodically.
+- **Scale.** Playlists default to 25 videos (`--max-videos` raises the cap). Very large runs can hit YouTube rate limiting; use update mode in batches.
+- **Format matters.** Structured lectures and talks convert well. Podcasts, interviews, and vlogs yield thin skills. Private, members-only, and age-restricted videos are skipped as `metadata_failed`.
 
 ## Responsible use
 
-This tool fetches captions and (optionally) video streams from YouTube, which YouTube's Terms of Service restrict; use it for personal study and research, and be aware that heavy use may get your IP rate-limited. Generated skills are derivative works of the source video — keep them private unless the video's license (e.g. Creative Commons) permits redistribution, and credit the speaker either way. You are responsible for how you use this tool.
+This tool fetches captions and optional video streams from YouTube, which YouTube's Terms of Service restrict. Use it for personal study and research, and expect rate limits under heavy use. Generated skills are derivative works: keep them private unless the source video's license (for example, CC BY 4.0) permits sharing, and credit the speaker either way.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for offline test commands, Python 3.8 compatibility rules, and open contribution ideas. Release history lives in [CHANGELOG.md](CHANGELOG.md).
 
 ## Credits
 
-Output format and generation methodology adapted from [book-to-skill](https://github.com/virgiliojr94/book-to-skill) by virgiliojr94 (MIT). This skill is self-contained and does not depend on it.
+Output format and generation workflow adapted from [book-to-skill](https://github.com/virgiliojr94/book-to-skill) by virgiliojr94 (MIT). See [NOTICE](NOTICE). This skill is self-contained and does not require `book-to-skill`.
 
 ## License
 
-MIT
+[MIT](LICENSE)

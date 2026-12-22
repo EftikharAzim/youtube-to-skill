@@ -88,7 +88,7 @@ Produces in the workdir:
 - `full_text.txt` — all transcripts, per-video headers, `## CHAPTER:` markers from YouTube chapter data, `[H:MM:SS]` paragraph timestamps.
 - `metadata.json` — per-video title/channel/duration/chapters/caption-kind (manual vs auto)/word counts + totals.
 
-Read `metadata.json`. Report the actual `caption_language` and flag auto-captions when interpreting technical terms. For skipped videos, distinguish `unavailable` (no matching track) from `download_failed` (a matching track could not be retrieved or read). Use the cue timestamp beside the words supporting a claim. If the available cues and frames do not answer the question, say which part remains unknown.
+Read `metadata.json`. Report the actual `caption_language` and flag auto-captions when interpreting technical terms. For skipped videos, distinguish `unavailable` (no matching track), `download_failed` (a matching track could not be retrieved or read), and `metadata_failed` (video is private, deleted, age-restricted, or unreadable). Use the cue timestamp beside the words supporting a claim. If the available cues and frames do not answer the question, say which part remains unknown.
 
 ## Step 2.5 — Pre-flight cost estimate
 

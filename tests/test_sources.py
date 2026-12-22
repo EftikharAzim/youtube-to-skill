@@ -94,6 +94,56 @@ class TestCaptions(unittest.TestCase):
             self.convert("fr", lambda cmd: self.fail("no matching track to download"))
         self.assertEqual(self.source()["caption_status"], "unavailable")
 
+    def test_playlist_skips_metadata_failure_and_keeps_valid_videos(self):
+        def fake_info(url):
+            if url == "bad":
+                raise ft.MetadataFetchError("private video")
+            return self.info
+
+        def download(cmd):
+            if "--write-subs" in cmd:
+                out = Path(cmd[cmd.index("-o") + 1]).parent / "sample.bn.json3"
+                out.write_text('{"events":[{"tStartMs":1000,"segs":[{"utf8":"kept transcript"}]}]}')
+                return subprocess.CompletedProcess(cmd, 0)
+            return subprocess.CompletedProcess(cmd, 1)
+
+        stdout = io.StringIO()
+        argv = ["fetch_transcript.py", "playlist", "--lang", "bn", "--workdir", str(self.work)]
+        with patch.object(sys, "argv", argv), \
+                patch.object(ft.shutil, "which", return_value="yt-dlp"), \
+                patch.object(ft, "list_videos", return_value=["bad", "good"]), \
+                patch.object(ft, "get_info", side_effect=fake_info), \
+                patch.object(ft, "run", side_effect=download), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(stdout):
+            ft.main()
+
+        meta = json.loads((self.work / "metadata.json").read_text())
+        self.assertEqual(meta["total_sources"], 2)
+        self.assertEqual(meta["skipped_sources"], 1)
+        self.assertEqual(meta["sources"][0]["caption_status"], "metadata_failed")
+        self.assertIn("private video", meta["sources"][0]["caption_error"])
+        self.assertEqual(meta["sources"][1]["caption_status"], "ok")
+        self.assertIn("kept transcript", (self.work / "full_text.txt").read_text())
+        summary = json.loads(stdout.getvalue())
+        self.assertEqual(summary["skipped"], 1)
+
+    def test_single_video_metadata_failure_exits_after_writing_metadata(self):
+        argv = ["fetch_transcript.py", "bad", "--lang", "en", "--workdir", str(self.work)]
+        fail = subprocess.CompletedProcess(["yt-dlp"], 1, stdout="", stderr="ERROR: Private video")
+        with patch.object(sys, "argv", argv), \
+                patch.object(ft.shutil, "which", return_value="yt-dlp"), \
+                patch.object(ft, "list_videos", return_value=["bad"]), \
+                patch.object(ft, "run", return_value=fail), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                ft.main()
+
+        meta = json.loads((self.work / "metadata.json").read_text())
+        self.assertEqual(meta["sources"][0]["caption_status"], "metadata_failed")
+        self.assertIn("Private video", meta["sources"][0]["caption_error"])
+
 
 class TestFrameRange(unittest.TestCase):
     def test_timestamp_formats(self):
