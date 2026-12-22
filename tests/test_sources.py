@@ -18,6 +18,21 @@ from unittest.mock import patch
 from test_parse import ROOT, ef, ft
 
 
+class TestDescriptionChapters(unittest.TestCase):
+    def test_parses_minute_and_hour_timestamps(self):
+        info = {"chapters": [], "description": chr(10).join(["00:00 Intro", "12:34 Architecture", "1:02:03 Deep dive"])}
+        self.assertEqual(ft.info_chapters(info), [{"start_time": 0, "title": "Intro"}, {"start_time": 754, "title": "Architecture"}, {"start_time": 3723, "title": "Deep dive"}])
+
+    def test_prefers_existing_chapters(self):
+        chapters = [{"start_time": 0, "title": "Existing"}]
+        info = {"chapters": chapters, "description": chr(10).join(["00:00 Intro", "01:00 Next"])}
+        self.assertEqual(ft.info_chapters(info), chapters)
+
+    def test_rejects_single_or_non_increasing_timestamps(self):
+        self.assertEqual(ft.chapters_from_description("00:00 Only"), [])
+        self.assertEqual(ft.chapters_from_description(chr(10).join(["01:00 Later", "00:30 Earlier"])), [])
+
+
 class TestCaptions(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
