@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """
-extract_frames.py — download a YouTube video at readable resolution and extract
-slide-change keyframes for the youtube-to-skill visual pass.
+extract_frames.py — extract slide-change keyframes from a YouTube video or
+local video file for the youtube-to-skill visual pass.
 
-Requires yt-dlp, ffmpeg and ffprobe on PATH.
+Requires ffmpeg and ffprobe on PATH, plus yt-dlp for remote URLs.
 
 The agent later Reads these frames as images and transcribes slides, on-screen
 code, tables, and diagrams into the generated chapter files.
 
 Outputs (in --workdir/frames_<video_id>/):
   f0001.jpg, f0002.jpg, ...   — one frame per detected scene change
-  frames.json                 — [{file, t_seconds, ts}] mapping frames to timestamps
+  frames.json                 — [{file, t_seconds, ts, url}] mapping frames to timestamps
 
 Usage:
-  python3 extract_frames.py URL [--workdir DIR] [--height 720] [--start M:SS] [--end M:SS]
-                            [--scene 0.30] [--max-frames 60] [--keep-video] [--check]
+  python3 extract_frames.py URL_OR_FILE [--workdir DIR] [--height 720]
+                            [--start M:SS] [--end M:SS] [--scene 0.30]
+                            [--max-frames 60] [--cookies-from-browser BROWSER]
+                            [--keep-video] [--check]
 """
 
 from __future__ import annotations
@@ -64,10 +66,11 @@ def check_env():
     sys.exit(0 if ok else 1)
 
 
-def get_expected_duration(url: str) -> float | None:
+def get_expected_duration(url: str, cookies_from_browser: str | None = None) -> float | None:
     """Ask yt-dlp for the video's reported duration (seconds) without downloading."""
+    cookie_args = ["--cookies-from-browser", cookies_from_browser] if cookies_from_browser else []
     p = subprocess.run(
-        ["yt-dlp", "--no-playlist", "--no-warnings", "--print", "%(duration)s", url],
+        ["yt-dlp", "--no-playlist", "--no-warnings", *cookie_args, "--print", "%(duration)s", url],
         capture_output=True, text=True)
     if p.returncode != 0:
         return None
@@ -89,7 +92,8 @@ def probe_duration(video: Path) -> float | None:
         return None
 
 
-def download_video(url: str, height: int, workdir: Path, start=0, end=None) -> Path:
+def download_video(url: str, height: int, workdir: Path, start=0, end=None,
+                   cookies_from_browser: str | None = None) -> Path:
     """Download video-only stream capped at `height` (no audio needed for frames).
 
     Verifies the download against yt-dlp's own reported duration and retries once
@@ -98,7 +102,8 @@ def download_video(url: str, height: int, workdir: Path, start=0, end=None) -> P
     downstream if left unchecked (observed in production: a 66min video yielding
     6 frames of unrelated content).
     """
-    expected = get_expected_duration(url)
+    cookie_args = ["--cookies-from-browser", cookies_from_browser] if cookies_from_browser else []
+    expected = get_expected_duration(url, cookies_from_browser)
     section = []
     if start or end is not None:
         if expected is not None and start >= expected:
@@ -112,7 +117,7 @@ def download_video(url: str, height: int, workdir: Path, start=0, end=None) -> P
 
     for attempt in (1, 2):
         p = subprocess.run(
-            ["yt-dlp", "-f", fmt, "--no-playlist", "--no-warnings", *section,
+            ["yt-dlp", "-f", fmt, "--no-playlist", "--no-warnings", *cookie_args, *section,
              "--retries", "5", "--fragment-retries", "5",
              "-o", out_tpl, "--print", "after_move:filepath", "--no-simulate", url],
             capture_output=True, text=True)
@@ -141,11 +146,12 @@ def download_video(url: str, height: int, workdir: Path, start=0, end=None) -> P
     die("download failed after retry")
 
 
-def select_frames(video: Path, frames_dir: Path, selector: str) -> list:
+def select_frames(video: Path, frames_dir: Path, selector: str,
+                  input_args: list[str] | None = None) -> list:
     """Pair every selected image with its decoded presentation timestamp."""
     frames_dir.mkdir(parents=True, exist_ok=True)
     p = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-nostdin", "-i", str(video),
+        ["ffmpeg", "-hide_banner", "-nostdin", *(input_args or []), "-i", str(video),
          "-vf", f"select='{selector}',showinfo",
          "-fps_mode", "vfr", "-q:v", "3", str(frames_dir / "f%04d.jpg")],
         capture_output=True, text=True)
@@ -160,14 +166,15 @@ def select_frames(video: Path, frames_dir: Path, selector: str) -> list:
     return list(zip(files, times))
 
 
-def uniform_sample(video: Path, frames_dir: Path, duration: float, count: int) -> list:
+def uniform_sample(video: Path, frames_dir: Path, duration: float, count: int,
+                   input_args: list[str] | None = None) -> list:
     """Select the first available frame in each time bucket, keeping its actual PTS."""
     for f in frames_dir.glob("f*.jpg"):
         f.unlink()
     interval = duration / count
     selector = (f"lt(t,{duration})*(isnan(prev_selected_t)"
                 f"+gt(floor(t/{interval}),floor(prev_selected_t/{interval})))")
-    return select_frames(video, frames_dir, selector)
+    return select_frames(video, frames_dir, selector, input_args=input_args)
 
 
 def subsample(frames: list, max_frames: int) -> list:
@@ -187,7 +194,7 @@ def subsample(frames: list, max_frames: int) -> list:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("url", nargs="?", help="YouTube video URL (single video)")
+    ap.add_argument("url", nargs="?", help="YouTube video URL or local video file path")
     ap.add_argument("--workdir", default=None)
     ap.add_argument("--height", type=int, default=720,
                     help="max video height; 720 keeps on-screen code legible (default: 720)")
@@ -196,6 +203,8 @@ def main():
     ap.add_argument("--max-frames", type=int, help="frame cap (default: 6 for a range, 60 otherwise)")
     ap.add_argument("--start", type=timestamp, help="first source time, in seconds, M:SS or H:MM:SS")
     ap.add_argument("--end", type=timestamp, help="exclusive end time in the same formats")
+    ap.add_argument("--cookies-from-browser", default=None,
+                    help="browser for yt-dlp cookie auth (e.g. chrome, firefox, safari)")
     ap.add_argument("--keep-video", action="store_true",
                     help="keep the downloaded video file after extraction")
     ap.add_argument("--check", action="store_true", help="verify environment and exit")
@@ -204,7 +213,7 @@ def main():
     if args.check:
         check_env()
     if not args.url:
-        ap.error("a video URL is required (or use --check)")
+        ap.error("a video URL or local file path is required (or use --check)")
     ranged = args.start is not None or args.end is not None
     start = args.start or 0
     if args.end is not None and args.end <= start:
@@ -213,7 +222,11 @@ def main():
         args.max_frames = 6 if ranged else 60
     if args.max_frames < 1:
         ap.error("--max-frames must be at least 1")
-    for tool in ("yt-dlp", "ffmpeg", "ffprobe"):
+
+    local_path = Path(args.url)
+    is_local = local_path.is_file()
+    required_tools = ("ffmpeg", "ffprobe") if is_local else ("yt-dlp", "ffmpeg", "ffprobe")
+    for tool in required_tools:
         if not shutil.which(tool):
             die(f"{tool} not found on PATH (run with --check for install hints)")
 
@@ -222,22 +235,49 @@ def main():
     if ranged:
         workdir = Path(tempfile.mkdtemp(prefix="clip-", dir=workdir))
 
-    print("Downloading video stream…", file=sys.stderr)
-    video = download_video(args.url, args.height, workdir, start, args.end)
-    vid_id = re.sub(r"^video_|\.[^.]+$", "", video.name)
-    frames_dir = workdir / f"frames_{vid_id}"
-
-    duration = probe_duration(video) or 0.0
-
-    if ranged:
-        if duration <= 0:
-            die("could not measure the downloaded clip")
-        if args.end is not None:
-            duration = min(duration, args.end - start)
-        frames = uniform_sample(video, frames_dir, duration, args.max_frames)
+    if is_local:
+        video = local_path.resolve()
+        vid_id = re.sub(r"[^A-Za-z0-9._-]+", "_", video.stem).strip("_") or "local"
+        frames_dir = workdir / f"frames_{vid_id}"
+        duration = probe_duration(video) or 0.0
+        if ranged:
+            if duration > 0 and start >= duration:
+                die("requested range starts beyond the video")
+            if args.end is not None and duration > 0:
+                clip_duration = min(args.end, duration) - start
+            elif args.end is not None:
+                clip_duration = float(args.end - start)
+            else:
+                clip_duration = max(0.0, duration - start)
+            if clip_duration <= 0:
+                die("could not measure the requested range")
+            seek_args = ["-ss", str(start)]
+            if args.end is not None:
+                seek_args.extend(["-t", str(clip_duration)])
+            frames = uniform_sample(video, frames_dir, clip_duration, args.max_frames,
+                                    input_args=seek_args)
+            duration = clip_duration
+        else:
+            print("Detecting scene changes…", file=sys.stderr)
+            frames = select_frames(video, frames_dir, f"eq(n,0)+gt(scene,{args.scene})")
     else:
-        print("Detecting scene changes…", file=sys.stderr)
-        frames = select_frames(video, frames_dir, f"eq(n,0)+gt(scene,{args.scene})")
+        print("Downloading video stream…", file=sys.stderr)
+        video = download_video(args.url, args.height, workdir, start, args.end,
+                               cookies_from_browser=args.cookies_from_browser)
+        vid_id = re.sub(r"^video_|\.[^.]+$", "", video.name)
+        frames_dir = workdir / f"frames_{vid_id}"
+
+        duration = probe_duration(video) or 0.0
+
+        if ranged:
+            if duration <= 0:
+                die("could not measure the downloaded clip")
+            if args.end is not None:
+                duration = min(duration, args.end - start)
+            frames = uniform_sample(video, frames_dir, duration, args.max_frames)
+        else:
+            print("Detecting scene changes…", file=sys.stderr)
+            frames = select_frames(video, frames_dir, f"eq(n,0)+gt(scene,{args.scene})")
     total_detected = len(frames)
     fallback_used = False
 
@@ -264,12 +304,15 @@ def main():
     index = []
     for path, relative in frames:
         t = start + relative
-        query = urlencode({"v": vid_id, "t": f"{int(t)}s"})
-        index.append({"file": str(path), "t_seconds": t, "ts": fmt_ts(t),
-                      "url": f"https://www.youtube.com/watch?{query}"})
+        if is_local:
+            url = None
+        else:
+            query = urlencode({"v": vid_id, "t": f"{int(t)}s"})
+            url = f"https://www.youtube.com/watch?{query}"
+        index.append({"file": str(path), "t_seconds": t, "ts": fmt_ts(t), "url": url})
     (frames_dir / "frames.json").write_text(json.dumps(index, indent=2), encoding="utf-8")
 
-    if not args.keep_video:
+    if not is_local and not args.keep_video:
         video.unlink(missing_ok=True)
 
     print(json.dumps({"frames_dir": str(frames_dir), "frames": len(index),

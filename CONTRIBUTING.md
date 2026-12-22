@@ -12,11 +12,13 @@ python3 -m unittest discover -s tests -v
 
 If `yt-dlp`, `ffmpeg`, and `ffprobe` are installed on `PATH`, the suite also runs the local ranged-frame extraction test.
 
-Check environment tooling:
+Check environment tooling and skill validity:
 
 ```sh
 python3 scripts/fetch_transcript.py --check
 python3 scripts/extract_frames.py --check
+python3 scripts/validate_skill.py . --strict
+python3 scripts/validate_skill.py examples/yt-shpilevoy-atomic-git --entry SKILL.example.md --strict
 ```
 
 ## Guidelines
@@ -29,8 +31,7 @@ python3 scripts/extract_frames.py --check
 
 ## Helpful areas to contribute
 
-- VTT and SRT subtitle fallback when `json3` is missing or malformed.
-- Local video and subtitle input (`.mp4`/`.mkv` with `.vtt`/`.srt`) for internal talks without touching YouTube.
-- A deterministic validator (`scripts/validate_skill.py`) checking chapter links, timestamp citations, frontmatter rules across hosts, and token budgets.
 - Opt-in local Whisper fallback for videos without captions (default install stays zero-dependency).
-- End-to-end conversion reports on Windows and Linux.
+- Extracting chapter markers from video descriptions when `yt-dlp` chapter metadata is empty.
+- Optional `pyproject.toml` CLI entry points for standalone script usage.
+- End-to-end conversion reports on Windows (Git Bash / PowerShell) and Linux.

@@ -1,6 +1,6 @@
 ---
 name: youtube-to-skill
-description: "Watches YouTube videos and playlists (talks, lectures, courses, tutorials) by fetching transcripts via yt-dlp — answering questions about a video in-chat (Quick Watch), searching YouTube for videos on a topic, or converting videos into structured agent skills with frameworks, mental models, techniques, and anti-patterns. Use when the user shares a YouTube URL, asks what a video says or teaches, says 'watch/find videos about X', or wants a video/playlist turned into a reusable knowledge base or study skill."
+description: "Turn YouTube videos, playlists, or local subtitle/video files into structured agent skills — answering questions in chat with timestamps (Quick Watch), searching YouTube, or extracting frameworks, mental models, and anti-patterns via yt-dlp and optional ffmpeg slide capture. Use when given a YouTube URL, local .vtt/.srt/.json3 or video file, or a request to watch/find videos about a topic."
 argument-hint: <youtube-url>... [skill-name-slug] | "find videos about <topic>"
 ---
 
@@ -77,8 +77,10 @@ Store as `VIDEO_TYPE` (`technical` / `conceptual`) — it drives the Step 7 budg
 ```bash
 YT_SKILL_WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/yt_skill_work.XXXXXX") || exit 1
 printf '%s\n' "$YT_SKILL_WORKDIR"
-python3 scripts/fetch_transcript.py <INPUT_URLS> --lang <LANG> --workdir "$YT_SKILL_WORKDIR"
+python3 scripts/fetch_transcript.py <INPUT_URLS_OR_FILES> --lang <LANG> --workdir "$YT_SKILL_WORKDIR"
 ```
+
+Local `.vtt`, `.srt`, and `.json3` subtitle files work offline without `yt-dlp`. For YouTube URLs, `fetch_transcript.py` prefers `json3` and falls back to `vtt`/`srt`, and accepts `--cookies-from-browser <browser>` when rate-limited or sign-in gated.
 
 Keep the returned absolute directory for this run and pass it to every step. If tool
 calls do not share shell variables, use that exact path explicitly. Never reuse another
@@ -86,9 +88,9 @@ run's directory.
 
 Produces in the workdir:
 - `full_text.txt` — all transcripts, per-video headers, `## CHAPTER:` markers from YouTube chapter data, `[H:MM:SS]` paragraph timestamps.
-- `metadata.json` — per-video title/channel/duration/chapters/caption-kind (manual vs auto)/word counts + totals.
+- `metadata.json` — per-video title/channel/duration/chapters/caption-kind (manual/auto/local)/format/word counts + totals.
 
-Read `metadata.json`. Report the actual `caption_language` and flag auto-captions when interpreting technical terms. For skipped videos, distinguish `unavailable` (no matching track), `download_failed` (a matching track could not be retrieved or read), and `metadata_failed` (video is private, deleted, age-restricted, or unreadable). Use the cue timestamp beside the words supporting a claim. If the available cues and frames do not answer the question, say which part remains unknown.
+Read `metadata.json`. Report the actual `caption_language` and flag auto-captions when interpreting technical terms. For skipped sources, distinguish `unavailable` (no matching track), `download_failed` (a matching track could not be retrieved or read), `metadata_failed` (video is private, deleted, age-restricted, or unreadable), and `parse_failed` (local subtitle file could not be read or was empty). Use the cue timestamp beside the words supporting a claim. If the available cues and frames do not answer the question, say which part remains unknown.
 
 ## Step 2.5 — Pre-flight cost estimate
 
@@ -127,9 +129,9 @@ Offer whenever `VIDEO_TYPE=technical`, the video is slide-driven, or the user as
 
 If yes, per video:
 ```bash
-python3 scripts/extract_frames.py "<url>" --workdir "$YT_SKILL_WORKDIR" --max-frames 60
+python3 scripts/extract_frames.py "<url-or-local-video>" --workdir "$YT_SKILL_WORKDIR" --max-frames 60
 ```
-Requires ffmpeg (`--check` prints install hints). Produces `frames_<id>/f*.jpg` + `frames.json` (`[{file, t_seconds, ts}]`).
+Requires ffmpeg (`--check` prints install hints). Local video paths skip `yt-dlp` and are never deleted. Produces `frames_<id>/f*.jpg` + `frames.json` (`[{file, t_seconds, ts, url}]`).
 
 **Run this as a plain blocking foreground call — never background it or poll for it.** A ~60–90min lecture download can take several minutes; that is normal, not stuck. Use a generous Bash timeout (≥480000ms). Agents that try to background/Monitor this call and check back later have been observed to give up and report "waiting for extraction" as their final answer without ever reading the frames — the extraction silently never gets used. If you're driving this yourself (not delegating to a subagent), the same rule applies to you.
 
@@ -297,7 +299,15 @@ description: "Knowledge base from \"<Talk/Course Title>\" by <Speaker> (<Channel
 Built from <manual|auto> captions<, + visual pass (<N> frames transcribed) | ; visual content (slides, live code) not captured>. Covers this material only.
 ```
 
-## Step 10 — Cleanup and report
+## Step 10 — Validate, cleanup, and report
+
+Validate the generated skill before cleaning up:
+
+```bash
+python3 scripts/validate_skill.py "$SKILLS_HOME/<skill_name>"
+```
+
+Fix any reported errors (broken links, orphan chapters, missing timestamp citations, invalid frontmatter) before reporting.
 
 After successful delivery, remove only this run's directory. Retain it on failure for
 diagnosis and report its path. Confirm the target is the directory allocated above.

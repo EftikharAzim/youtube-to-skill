@@ -2,6 +2,21 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with semantic versioning.
 
+## [1.1.0] - 2026-12-23
+
+### Added
+- WebVTT (`.vtt`) and SRT (`.srt`) standard-library parsers with rolling auto-caption overlap deduplication, HTML entity unescaping, and tag stripping in `scripts/fetch_transcript.py`.
+- Automatic subtitle format fallback (`--sub-format json3/vtt/srt`) plus `caption_format` in `metadata.json`.
+- Offline local subtitle input (`.json3`, `.vtt`, `.srt`) with `--title` and `parse_failed` status in `scripts/fetch_transcript.py` (no `yt-dlp` required).
+- Local video file input in `scripts/extract_frames.py` (requires only `ffmpeg`/`ffprobe`, preserves source video, supports `--start`/`--end`, sets `url: null` in `frames.json`).
+- `--cookies-from-browser` flag in both `fetch_transcript.py` and `extract_frames.py`, plus actionable rate-limit / sign-in hints in `yt-dlp` error messages.
+- Deterministic generated-skill validator in `scripts/validate_skill.py` (`--entry`, `--strict`, `--json`) checking frontmatter, broken relative links, orphan chapters, timestamp citations, and token budgets.
+- Offline tests for VTT/SRT parsing, fallback, local subtitles, cookie forwarding, validator rules, and a local video range extraction test.
+
+### Changed
+- Tightened `SKILL.md` frontmatter description under 450 characters and wired `scripts/validate_skill.py` into Step 10.
+- Upgraded GitHub Actions CI to `actions/checkout@v7` and `actions/setup-python@v7` (Node 24 native), added concurrency cancellation, scoped `push` triggers to `main` to avoid duplicate tag-push runner contention, and ran `validate_skill.py` in CI.
+
 ## [1.0.0] - 2026-12-23
 
 ### Added

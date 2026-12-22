@@ -144,6 +144,95 @@ class TestCaptions(unittest.TestCase):
         self.assertEqual(meta["sources"][0]["caption_status"], "metadata_failed")
         self.assertIn("Private video", meta["sources"][0]["caption_error"])
 
+    def test_parse_vtt_dedupes_rolling_lines_and_strips_tags(self):
+        vtt = self.work / "rolling.vtt"
+        vtt.write_text(
+            "WEBVTT\n\n"
+            "NOTE speaker intro\n\n"
+            "00:00.000 --> 00:02.000\n"
+            "Hello <c>world</c> &amp; friends\n\n"
+            "00:02.000 --> 00:04.000\n"
+            "Hello world & friends\n"
+            "<00:02.500>Second line\n\n"
+            "00:04.000 --> 00:05.000\n"
+            "Second line\n"
+            "Third line\n",
+            encoding="utf-8",
+        )
+        events = ft.parse_vtt(vtt)
+        self.assertEqual(
+            events,
+            [(0.0, "Hello world & friends"), (2.0, "Second line"), (4.0, "Third line")],
+        )
+
+    def test_parse_srt_basic(self):
+        srt = self.work / "talk.srt"
+        srt.write_text(
+            "1\n00:00:01,500 --> 00:00:03,000\n<i>First</i> line\n\n"
+            "2\n00:01:02,250 --> 00:01:04,000\nSecond line\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(ft.parse_srt(srt), [(1.5, "First line"), (62.25, "Second line")])
+
+    def test_vtt_fallback_when_json3_absent(self):
+        def download(cmd):
+            self.assertEqual(cmd[cmd.index("--sub-format") + 1], "json3/vtt/srt")
+            if "--write-subs" in cmd:
+                out = Path(cmd[cmd.index("-o") + 1]).parent / "sample.bn.vtt"
+                out.write_text("WEBVTT\n\n00:01.000 --> 00:02.000\nfallback caption\n")
+                return subprocess.CompletedProcess(cmd, 0)
+            return subprocess.CompletedProcess(cmd, 1)
+
+        self.convert("bn", download)
+        src = self.source()
+        self.assertEqual((src["caption_status"], src["caption_format"]), ("ok", "vtt"))
+        self.assertIn("fallback caption", (self.work / "full_text.txt").read_text())
+
+    def test_local_vtt_works_without_ytdlp(self):
+        vtt = self.work / "local_talk.vtt"
+        vtt.write_text("WEBVTT\n\n00:00.500 --> 00:02.000\noffline talk text\n", encoding="utf-8")
+        argv = ["fetch_transcript.py", str(vtt), "--title", "Local Talk", "--workdir", str(self.work)]
+        with patch.object(sys, "argv", argv), \
+                patch.object(ft.shutil, "which", return_value=None), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ft.main()
+
+        src = self.source()
+        self.assertEqual((src["caption_status"], src["captions"], src["caption_format"]),
+                         ("ok", "local", "vtt"))
+        self.assertEqual(src["title"], "Local Talk")
+        text = (self.work / "full_text.txt").read_text()
+        self.assertIn("=== VIDEO: Local Talk", text)
+        self.assertIn("offline talk text", text)
+
+    def test_cookies_from_browser_forwarded_to_ytdlp(self):
+        seen_cmds = []
+
+        def fake_run(cmd):
+            seen_cmds.append(cmd)
+            if "--flat-playlist" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"_type": "video"}), stderr="")
+            if "-J" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(self.info), stderr="")
+            out = Path(cmd[cmd.index("-o") + 1]).parent / "sample.bn.json3"
+            out.write_text('{"events":[{"tStartMs":0,"segs":[{"utf8":"authed"}]}]}')
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        argv = ["fetch_transcript.py", "https://example.test/video", "--lang", "bn",
+                "--cookies-from-browser", "chrome", "--workdir", str(self.work)]
+        with patch.object(sys, "argv", argv), \
+                patch.object(ft.shutil, "which", return_value="yt-dlp"), \
+                patch.object(ft, "run", side_effect=fake_run), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ft.main()
+
+        self.assertEqual(len(seen_cmds), 3)
+        for cmd in seen_cmds:
+            idx = cmd.index("--cookies-from-browser")
+            self.assertEqual(cmd[idx + 1], "chrome")
+
 
 class TestFrameRange(unittest.TestCase):
     def test_timestamp_formats(self):
@@ -188,3 +277,29 @@ class TestFrameRange(unittest.TestCase):
                                                "-f", "rawvideo", "-"], timeout=10)
                 self.assertGreater(rgb[expected_channel], 200)
                 self.assertTrue(frame["url"].endswith(f"&t={int(frame['t_seconds'])}s"))
+
+    @unittest.skipUnless(all(shutil.which(x) for x in ("ffmpeg", "ffprobe")),
+                         "ffmpeg and ffprobe required for local video test")
+    def test_local_video_range_preserves_source_and_sets_null_url(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            local_video = work / "lecture.mp4"
+            colors = ("drawbox=color=blue:t=fill:enable='gte(t,2)',"
+                      "drawbox=color=red:t=fill:enable='gte(t,4)'")
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "color=black:s=96x64:r=4:d=7", "-vf", colors,
+                            "-c:v", "mpeg4", "-movflags", "+faststart", str(local_video)],
+                           check=True, timeout=30)
+            cmd = [sys.executable, str(ROOT / "scripts/extract_frames.py"), str(local_video),
+                   "--workdir", temp, "--start", "0:02", "--end", "6", "--max-frames", "2"]
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(local_video.is_file(), "local input video must not be deleted")
+            index = json.loads(Path(json.loads(result.stdout)["index"]).read_text())
+            self.assertEqual([int(round(f["t_seconds"])) for f in index], [2, 4])
+            for frame, expected_channel in zip(index, [2, 0]):
+                self.assertIsNone(frame["url"])
+                rgb = subprocess.check_output(["ffmpeg", "-v", "error", "-i", frame["file"],
+                                               "-vf", "scale=1:1", "-pix_fmt", "rgb24",
+                                               "-f", "rawvideo", "-"], timeout=10)
+                self.assertGreater(rgb[expected_channel], 200)

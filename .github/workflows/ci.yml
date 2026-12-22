@@ -2,7 +2,12 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   smoke:
@@ -12,8 +17,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install ffmpeg (Linux)
@@ -28,15 +33,19 @@ jobs:
       - run: pip install yt-dlp
       - run: python scripts/fetch_transcript.py --check
       - run: python scripts/extract_frames.py --check
+      - run: python scripts/validate_skill.py . --strict
+      - run: python scripts/validate_skill.py examples/yt-shpilevoy-atomic-git --entry SKILL.example.md --strict
       - run: python -m unittest discover -s tests -v
 
   # Scripts themselves claim Python 3.8+ (yt-dlp/ffmpeg are external binaries,
-  # so only the parser tests run here).
+  # so only the offline validator and parser tests run here).
   oldest-python:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.8"
+      - run: python scripts/validate_skill.py . --strict
+      - run: python scripts/validate_skill.py examples/yt-shpilevoy-atomic-git --entry SKILL.example.md --strict
       - run: python -m unittest discover -s tests -v

@@ -1,26 +1,31 @@
 #!/usr/bin/env python3
 """
-fetch_transcript.py — YouTube video(s)/playlist → clean timestamped transcript
-for the youtube-to-skill converter.
+fetch_transcript.py — YouTube video(s)/playlist or local subtitle file →
+clean timestamped transcript for the youtube-to-skill converter.
 
-Requires: yt-dlp on PATH (https://github.com/yt-dlp/yt-dlp)
+Requires: yt-dlp on PATH for YouTube URLs/search (https://github.com/yt-dlp/yt-dlp).
+Local .json3, .vtt, and .srt files work offline with no external dependencies.
 
 Outputs (in --workdir, default unique <tempdir>/yt_skill_work.*):
-  full_text.txt   — combined transcripts of all videos, with per-video headers,
+  full_text.txt   — combined transcripts of all sources, with per-video headers,
                     YouTube chapter markers inlined as '## CHAPTER:' lines,
                     and [H:MM:SS] paragraph timestamps.
-  metadata.json   — per-video metadata (title, channel, duration, chapters,
-                    caption kind manual/auto, words) + combined totals.
+  metadata.json   — per-source metadata (title, channel, duration, chapters,
+                    caption kind manual/auto/local, format, words) + totals.
 
 Usage:
-  python3 fetch_transcript.py URL [URL ...] [--lang en] [--workdir DIR]
-                              [--max-videos N] [--check]
+  python3 fetch_transcript.py URL_OR_FILE [URL_OR_FILE ...] [--lang en]
+                              [--workdir DIR] [--max-videos N]
+                              [--cookies-from-browser BROWSER] [--title TITLE]
+                              [--check]
   python3 fetch_transcript.py --search "QUERY" [--max-results 8]
+                              [--cookies-from-browser BROWSER]
       → prints search results as JSON (no transcripts fetched); pick URLs,
         then run again with them.
 """
 
 import argparse
+import html
 import json
 import re
 import shutil
@@ -33,6 +38,7 @@ from typing import NamedTuple
 
 PARA_GAP_S = 4.0      # start a new paragraph after a silence gap this long
 PARA_MAX_S = 45.0     # or when the running paragraph exceeds this duration
+SUBTITLE_SUFFIXES = (".json3", ".vtt", ".srt")
 
 
 def die(msg: str, code: int = 1):
@@ -61,12 +67,24 @@ def check_env():
     print("network: not tested — first real fetch will tell")
 
 
-def search_videos(query: str, max_results: int) -> list:
+def _cookie_args(cookies_from_browser) -> list:
+    return ["--cookies-from-browser", cookies_from_browser] if cookies_from_browser else []
+
+
+def _format_ytdlp_error(stderr: str) -> str:
+    msg = (stderr or "").strip()[-800:]
+    low = msg.lower()
+    if any(token in low for token in ("429", "too many requests", "sign in to confirm")):
+        msg += " (Tip: retry with --cookies-from-browser <browser> or update yt-dlp)"
+    return msg
+
+
+def search_videos(query: str, max_results: int, cookies_from_browser=None) -> list:
     """YouTube search via yt-dlp's ytsearch pseudo-URL; returns result dicts."""
     p = run(["yt-dlp", "--flat-playlist", "-J", "--no-warnings",
-             f"ytsearch{max_results}:{query}"])
+             *_cookie_args(cookies_from_browser), f"ytsearch{max_results}:{query}"])
     if p.returncode != 0:
-        die(f"search failed:\n{p.stderr.strip()[-800:]}")
+        die(f"search failed:\n{_format_ytdlp_error(p.stderr)}")
     entries = [e for e in (json.loads(p.stdout).get("entries") or []) if e]
     return [{
         "title": e.get("title"),
@@ -77,11 +95,12 @@ def search_videos(query: str, max_results: int) -> list:
     } for e in entries]
 
 
-def list_videos(url: str, max_videos: int) -> list:
+def list_videos(url: str, max_videos: int, cookies_from_browser=None) -> list:
     """Expand a URL (single video or playlist) into a list of video URLs."""
-    p = run(["yt-dlp", "--flat-playlist", "-J", "--no-warnings", url])
+    p = run(["yt-dlp", "--flat-playlist", "-J", "--no-warnings",
+             *_cookie_args(cookies_from_browser), url])
     if p.returncode != 0:
-        die(f"yt-dlp could not read {url}\n{p.stderr.strip()[-800:]}")
+        die(f"yt-dlp could not read {url}\n{_format_ytdlp_error(p.stderr)}")
     info = json.loads(p.stdout)
     if info.get("_type") == "playlist":
         entries = [e for e in info.get("entries") or [] if e]
@@ -94,11 +113,12 @@ def list_videos(url: str, max_videos: int) -> list:
     return [url]
 
 
-def get_info(url: str) -> dict:
-    p = run(["yt-dlp", "-J", "--no-playlist", "--no-warnings", url])
+def get_info(url: str, cookies_from_browser=None) -> dict:
+    p = run(["yt-dlp", "-J", "--no-playlist", "--no-warnings",
+             *_cookie_args(cookies_from_browser), url])
     if p.returncode != 0:
         raise MetadataFetchError(
-            f"yt-dlp could not fetch metadata for {url}: {p.stderr.strip()[-800:]}"
+            f"yt-dlp could not fetch metadata for {url}: {_format_ytdlp_error(p.stderr)}"
         )
     try:
         return json.loads(p.stdout)
@@ -110,6 +130,7 @@ class CaptionTrack(NamedTuple):
     events: list
     kind: str
     language: str
+    fmt: str = "json3"
 
 
 class MetadataFetchError(Exception):
@@ -120,9 +141,10 @@ class CaptionDownloadError(Exception):
     pass
 
 
-def download_captions(url, info, lang, workdir):
+def download_captions(url, info, lang, workdir, cookies_from_browser=None):
     """Try advertised tracks, preferring manual captions and exact language matches."""
     failures = []
+    cookie_flags = _cookie_args(cookies_from_browser)
     for key, flag, kind in (("subtitles", "--write-subs", "manual"),
                             ("automatic_captions", "--write-auto-subs", "auto")):
         tracks = [code for code in (info.get(key) or {})
@@ -132,25 +154,143 @@ def download_captions(url, info, lang, workdir):
                 dest = Path(attempt)
                 other_off = "--no-write-auto-subs" if kind == "manual" else "--no-write-subs"
                 result = run(["yt-dlp", "--skip-download", "--no-playlist", other_off, flag,
-                              "--sub-langs", re.escape(code), "--sub-format", "json3",
+                              *cookie_flags, "--sub-langs", re.escape(code),
+                              "--sub-format", "json3/vtt/srt",
                               "-o", str(dest / "%(id)s.%(ext)s"), url])
-                path = dest / f"{info['id']}.{code}.json3"
-                if result.returncode == 0 and path.is_file():
+                path = None
+                ext = None
+                if result.returncode == 0:
+                    for candidate in ("json3", "vtt", "srt"):
+                        p = dest / f"{info['id']}.{code}.{candidate}"
+                        if p.is_file():
+                            path, ext = p, candidate
+                            break
+                if path is not None:
                     try:
                         chapters = info.get("chapters") or []
-                        events = parse_json3(path, sorted(ch["start_time"] for ch in chapters))
+                        events = parse_subtitle_file(
+                            path, sorted(ch["start_time"] for ch in chapters)
+                        )
                         if not events:
                             raise ValueError("empty transcript")
-                    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                    except (ValueError, TypeError, KeyError, AttributeError,
+                            OSError, UnicodeDecodeError) as exc:
                         failures.append(f"{kind}/{code}: invalid captions ({exc})")
                         continue
                     path.replace(workdir / path.name)
-                    return CaptionTrack(events, kind, code)
-                failures.append(f"{kind}/{code}: download returned {result.returncode}, "
-                                "no usable JSON3 file")
+                    return CaptionTrack(events, kind, code, ext)
+                err_detail = _format_ytdlp_error(result.stderr)
+                suffix = f" ({err_detail})" if err_detail else ""
+                failures.append(
+                    f"{kind}/{code}: download returned {result.returncode}, "
+                    f"no usable subtitle file{suffix}"
+                )
     if failures:
         raise CaptionDownloadError("; ".join(failures))
     return None
+
+
+def parse_ts(value: str) -> float:
+    """Parse MM:SS.mmm, HH:MM:SS.mmm, or HH:MM:SS,mmm into seconds."""
+    norm = value.strip().replace(",", ".")
+    parts = norm.split(":")
+    if len(parts) == 2:
+        return int(parts[0]) * 60 + float(parts[1])
+    if len(parts) == 3:
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+    raise ValueError(f"invalid timestamp: {value}")
+
+
+def _clean_caption_text(raw: str) -> str:
+    text = re.sub(r"<[^>]+>", "", raw)
+    text = html.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _dedupe_rolling_cues(raw_cues: list) -> list:
+    """Collapse rolling auto-caption overlap while keeping each new line's start time."""
+    events = []
+    prev_lines = []
+    last_text = None
+    for start_s, lines in raw_cues:
+        cleaned = [c for c in (_clean_caption_text(ln) for ln in lines) if c]
+        if not cleaned:
+            continue
+        overlap = 0
+        max_ov = min(len(prev_lines), len(cleaned))
+        for k in range(max_ov, 0, -1):
+            if prev_lines[-k:] == cleaned[:k]:
+                overlap = k
+                break
+        new_lines = cleaned[overlap:]
+        prev_lines = cleaned
+        if not new_lines:
+            continue
+        text = " ".join(new_lines)
+        if text != last_text:
+            events.append((start_s, text))
+            last_text = text
+    return events
+
+
+def parse_vtt(path: Path, chapter_starts=()) -> list:
+    """WebVTT → list of (start_seconds, text) caption events."""
+    raw = path.read_text(encoding="utf-8-sig")
+    raw_cues = []
+    timing_re = re.compile(
+        r"(\d+:\d+(?::\d+)?\.\d+)\s*-->\s*(\d+:\d+(?::\d+)?\.\d+)"
+    )
+    for block in re.split(r"\r?\n\r?\n", raw.strip()):
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        head = lines[0].upper()
+        if (head.startswith("WEBVTT") or head.startswith("NOTE")
+                or head.startswith("STYLE") or head.startswith("REGION")):
+            continue
+        m = timing_re.match(lines[0])
+        text_idx = 1
+        if not m and len(lines) > 1:
+            m = timing_re.match(lines[1])
+            text_idx = 2
+        if not m:
+            continue
+        raw_cues.append((parse_ts(m.group(1)), lines[text_idx:]))
+    return _dedupe_rolling_cues(raw_cues)
+
+
+def parse_srt(path: Path, chapter_starts=()) -> list:
+    """SRT → list of (start_seconds, text) caption events."""
+    raw = path.read_text(encoding="utf-8-sig")
+    raw_cues = []
+    timing_re = re.compile(
+        r"(\d+:\d+:\d+[,.]\d+)\s*-->\s*(\d+:\d+:\d+[,.]\d+)"
+    )
+    for block in re.split(r"\r?\n\r?\n", raw.strip()):
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        m = timing_re.match(lines[0])
+        text_idx = 1
+        if not m and len(lines) > 1:
+            m = timing_re.match(lines[1])
+            text_idx = 2
+        if not m:
+            continue
+        raw_cues.append((parse_ts(m.group(1)), lines[text_idx:]))
+    return _dedupe_rolling_cues(raw_cues)
+
+
+def parse_subtitle_file(path: Path, chapter_starts=()) -> list:
+    """Dispatch subtitle parsing by file extension (.json3, .vtt, .srt)."""
+    suffix = path.suffix.lower()
+    if suffix == ".json3":
+        return parse_json3(path, chapter_starts)
+    if suffix == ".vtt":
+        return parse_vtt(path, chapter_starts)
+    if suffix == ".srt":
+        return parse_srt(path, chapter_starts)
+    raise ValueError(f"unsupported subtitle format: {path.suffix}")
 
 
 def parse_json3(path: Path, chapter_starts=()) -> list:
@@ -239,10 +379,14 @@ def render_video(info: dict, paras: list, kind: str) -> str:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("urls", nargs="*", help="YouTube video or playlist URLs")
+    ap.add_argument("urls", nargs="*", help="YouTube URLs or local subtitle files (.json3, .vtt, .srt)")
     ap.add_argument("--lang", default="en", help="caption language code (default: en)")
     ap.add_argument("--workdir", default=None, help="output work directory")
     ap.add_argument("--max-videos", type=int, default=25, help="playlist cap (default: 25)")
+    ap.add_argument("--cookies-from-browser", default=None,
+                    help="browser for yt-dlp cookie auth (e.g. chrome, firefox, safari)")
+    ap.add_argument("--title", default=None,
+                    help="override title when reading a local subtitle file")
     ap.add_argument("--search", default=None, metavar="QUERY",
                     help="search YouTube and print results as JSON (no transcript fetch)")
     ap.add_argument("--max-results", type=int, default=8, help="search result count (default: 8)")
@@ -252,27 +396,89 @@ def main():
     if args.check:
         check_env()
         return
-    if not shutil.which("yt-dlp"):
-        die("yt-dlp not found on PATH. Install: brew install yt-dlp")
     if args.search:
-        print(json.dumps(search_videos(args.search, args.max_results),
-                         indent=2, ensure_ascii=False))
+        if not shutil.which("yt-dlp"):
+            die("yt-dlp not found on PATH. Install: brew install yt-dlp")
+        if args.cookies_from_browser:
+            results = search_videos(args.search, args.max_results, args.cookies_from_browser)
+        else:
+            results = search_videos(args.search, args.max_results)
+        print(json.dumps(results, indent=2, ensure_ascii=False))
         return
     if not args.urls:
-        ap.error("at least one URL is required (or use --search / --check)")
+        ap.error("at least one URL or subtitle file is required (or use --search / --check)")
+
+    items = [("local", Path(u)) if Path(u).is_file() else ("remote", u) for u in args.urls]
+    has_remote = any(kind == "remote" for kind, _ in items)
+    if has_remote and not shutil.which("yt-dlp"):
+        die("yt-dlp not found on PATH. Install: brew install yt-dlp")
 
     workdir = Path(args.workdir) if args.workdir else Path(tempfile.mkdtemp(prefix="yt_skill_work."))
     workdir.mkdir(parents=True, exist_ok=True)
 
-    video_urls = []
-    for u in args.urls:
-        video_urls.extend(list_videos(u, args.max_videos))
-    print(f"Videos to process: {len(video_urls)}", file=sys.stderr)
+    work_items = []
+    for kind, target in items:
+        if kind == "local":
+            work_items.append(("local", target))
+        elif args.cookies_from_browser:
+            for u in list_videos(target, args.max_videos, args.cookies_from_browser):
+                work_items.append(("remote", u))
+        else:
+            for u in list_videos(target, args.max_videos):
+                work_items.append(("remote", u))
+    print(f"Videos to process: {len(work_items)}", file=sys.stderr)
 
     sections, sources = [], []
-    for i, vurl in enumerate(video_urls, 1):
+    for i, (item_kind, target) in enumerate(work_items, 1):
+        if item_kind == "local":
+            local_path = target
+            title = args.title or local_path.stem
+            print(f"[{i}/{len(work_items)}] {title} (local)", file=sys.stderr)
+            source = {
+                "id": local_path.stem,
+                "title": title,
+                "url": str(local_path.resolve()),
+                "channel": "local",
+                "duration_s": None,
+                "captions": None,
+                "caption_language": None,
+                "caption_format": local_path.suffix.lstrip(".").lower() or None,
+                "words": 0,
+                "chapters": [],
+            }
+            sources.append(source)
+            try:
+                events = parse_subtitle_file(local_path)
+                if not events:
+                    raise ValueError("empty transcript")
+            except (ValueError, OSError, UnicodeDecodeError) as exc:
+                source.update(caption_status="parse_failed", caption_error=str(exc))
+                print(f"  WARNING: {exc}", file=sys.stderr)
+                continue
+            duration_s = int(events[-1][0])
+            info = {
+                "id": local_path.stem,
+                "title": title,
+                "uploader": "local",
+                "duration": duration_s,
+                "webpage_url": str(local_path.resolve()),
+                "chapters": [],
+            }
+            paras = events_to_paragraphs(events, mark_cues=True)
+            sections.append(render_video(info, paras, "local"))
+            source.update(
+                duration_s=duration_s,
+                captions="local",
+                caption_language=args.lang,
+                caption_status="ok",
+                words=sum(len(text.split()) for _, text in events),
+            )
+            continue
+
+        vurl = target
         try:
-            info = get_info(vurl)
+            info = (get_info(vurl, args.cookies_from_browser)
+                    if args.cookies_from_browser else get_info(vurl))
         except MetadataFetchError as exc:
             sources.append({
                 "id": f"v{i}",
@@ -287,10 +493,10 @@ def main():
                 "words": 0,
                 "chapters": [],
             })
-            print(f"[{i}/{len(video_urls)}] SKIPPED ({vurl}): {exc}", file=sys.stderr)
+            print(f"[{i}/{len(work_items)}] SKIPPED ({vurl}): {exc}", file=sys.stderr)
             continue
         vid, title = info.get("id", f"v{i}"), info.get("title", "Untitled")
-        print(f"[{i}/{len(video_urls)}] {title}", file=sys.stderr)
+        print(f"[{i}/{len(work_items)}] {title}", file=sys.stderr)
 
         chapters = info.get("chapters") or []
         source = {"id": vid, "title": title, "url": info.get("webpage_url", vurl),
@@ -299,7 +505,9 @@ def main():
                   "chapters": [c.get("title") for c in chapters]}
         sources.append(source)
         try:
-            track = download_captions(vurl, info, args.lang, workdir)
+            track = (download_captions(vurl, info, args.lang, workdir, args.cookies_from_browser)
+                     if args.cookies_from_browser
+                     else download_captions(vurl, info, args.lang, workdir))
         except CaptionDownloadError as exc:
             source.update(caption_status="download_failed", caption_error=str(exc))
             print(f"  WARNING: {exc}", file=sys.stderr)
@@ -311,7 +519,8 @@ def main():
         starts = sorted(ch["start_time"] for ch in chapters)
         paras = events_to_paragraphs(track.events, starts, mark_cues=True)
         sections.append(render_video(info, paras, track.kind))
-        source.update(captions=track.kind, caption_language=track.language, caption_status="ok",
+        source.update(captions=track.kind, caption_language=track.language,
+                      caption_format=track.fmt, caption_status="ok",
                       words=sum(len(text.split()) for _, text in track.events))
 
     full_text = workdir / "full_text.txt"

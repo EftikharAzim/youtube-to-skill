@@ -5,9 +5,9 @@
 [![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-An open [Agent Skills](https://agentskills.io) skill that turns YouTube videos and playlists into structured, reusable knowledge bases for Codex, Claude Code, Cursor, GitHub Copilot CLI, Antigravity, and other `SKILL.md`-compatible agents. It can also answer questions about a video in chat without saving any files.
+An open [Agent Skills](https://agentskills.io) skill that turns YouTube videos, playlists, or local subtitle/video files into structured, reusable knowledge bases for Codex, Claude Code, Cursor, GitHub Copilot CLI, Antigravity, and other `SKILL.md`-compatible agents. It can also answer questions about a video in chat without saving any files.
 
-It fetches transcripts with `yt-dlp` (manual subtitles preferred, auto-captions as fallback), maps YouTube chapter markers to sections, and optionally extracts slide keyframes with `ffmpeg` so your agent can read on-screen code, tables, and diagrams that never appear in speech.
+It fetches transcripts with `yt-dlp` (manual subtitles preferred, auto-captions as fallback, `json3` then `vtt`/`srt`), reads local `.json3`/`.vtt`/`.srt` files offline, maps YouTube chapter markers to sections, and optionally extracts slide keyframes with `ffmpeg` from YouTube URLs or local video files.
 
 ## Why
 
@@ -119,25 +119,29 @@ Full conversions always show a token-cost estimate and wait for confirmation bef
 
 ## How it works
 
-1. **Transcript (`scripts/fetch_transcript.py`)** resolves a video, playlist, or `--search "query"`, downloads `json3` captions with `yt-dlp`, and writes `full_text.txt` (per-video headers, `## CHAPTER:` markers, per-cue timestamps) plus `metadata.json` (`caption_language`, `manual` vs `auto`, word/token counts, and `caption_status`).
-   If one video in a playlist fails, the run records its status and continues with the rest:
+1. **Transcript (`scripts/fetch_transcript.py`)** resolves a video, playlist, `--search "query"`, or local `.json3`/`.vtt`/`.srt` file. For YouTube URLs, it downloads captions with `yt-dlp` using `--sub-format json3/vtt/srt` (handling rolling auto-caption overlap in VTT/SRT), accepts `--cookies-from-browser <browser>` when rate-limited or sign-in gated, and writes `full_text.txt` plus `metadata.json` (`caption_language`, `caption_format`, `manual`/`auto`/`local`, word/token counts, and `caption_status`).
+   If one source fails, the run records its status and continues with the rest:
    - `unavailable`: no matching caption track advertised
    - `download_failed`: an advertised track could not be downloaded or parsed
    - `metadata_failed`: the video is private, deleted, age-restricted, or unreadable
+   - `parse_failed`: a local subtitle file could not be read or was empty
    The script exits non-zero only if zero transcripts succeed, after writing `metadata.json`.
-2. **Optional visual pass (`scripts/extract_frames.py`)** downloads the video stream (720p video-only by default), extracts scene-change keyframes via `ffmpeg`, verifies downloaded duration against `yt-dlp`, and falls back to uniform sampling if scene detection clusters near frame 0. Ranged mode (`--start` / `--end`) fetches only the requested interval.
-3. **Generation (`SKILL.md`)** maps playlist videos or YouTube chapters to chapter files and enforces explicit token budgets. Long transcripts are probed with `grep` and `sed` instead of loaded whole.
+2. **Optional visual pass (`scripts/extract_frames.py`)** reads a YouTube stream (720p video-only by default) or a local video file directly (without `yt-dlp`, leaving the source file untouched). It extracts scene-change keyframes via `ffmpeg`, verifies downloaded duration against `yt-dlp`, and falls back to uniform sampling if scene detection clusters near frame 0. Ranged mode (`--start` / `--end`) fetches or seeks only the requested interval.
+3. **Generation and validation (`SKILL.md` + `scripts/validate_skill.py`)** maps playlist videos, YouTube chapters, or local transcripts to chapter files under explicit token budgets. `scripts/validate_skill.py` checks frontmatter rules, relative Markdown links, orphan chapters, timestamp citations, and token budgets.
 
-Both scripts also run standalone:
+All three scripts run standalone:
 
 ```sh
 python3 scripts/fetch_transcript.py "https://youtube.com/watch?v=..." --lang en
+python3 scripts/fetch_transcript.py ./internal-talk.vtt --title "Internal Talk"
+python3 scripts/fetch_transcript.py "https://youtube.com/watch?v=..." --cookies-from-browser chrome
 python3 scripts/fetch_transcript.py --search "raft consensus" --max-results 8
 python3 scripts/extract_frames.py "https://youtube.com/watch?v=..." --max-frames 60
-python3 scripts/extract_frames.py "https://youtube.com/watch?v=..." --start 18:35 --end 18:45 --max-frames 4
+python3 scripts/extract_frames.py ./internal-talk.mp4 --start 18:35 --end 18:45 --max-frames 4
+python3 scripts/validate_skill.py ~/.agents/skills/yt-my-course --strict
 ```
 
-Other flags: `--max-videos` (default 25), `--scene` (default `0.30`), `--height` (default `720`), `--workdir`, and `--keep-video`.
+Other flags: `--max-videos` (default 25), `--scene` (default `0.30`), `--height` (default `720`), `--workdir`, `--keep-video`, `--entry`, and `--json`.
 
 ## Limitations
 
