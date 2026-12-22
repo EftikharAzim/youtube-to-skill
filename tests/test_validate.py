@@ -130,6 +130,47 @@ class TestValidateSkill(unittest.TestCase):
         self.assertTrue(data["ok"])
         self.assertEqual(data["stats"]["chapters"], 4)
 
+    def test_relative_link_escape_and_entry_escape_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            parent = Path(td)
+            (parent / "outside.md").write_text("# Outside\n", encoding="utf-8")
+            skill = make_valid_kb(parent)
+            (skill / "SKILL.md").write_text(
+                (skill / "SKILL.md").read_text(encoding="utf-8") + "\n[escape](../outside.md)\n",
+                encoding="utf-8",
+            )
+            report = vs.validate_skill(skill)
+            self.assertFalse(report["ok"])
+            self.assertTrue(any("escapes skill directory" in e for e in report["errors"]))
+
+            entry_escape = vs.validate_skill(skill, entry_name="../outside.md")
+            self.assertFalse(entry_escape["ok"])
+            self.assertTrue(any("entry path escapes skill directory" in e for e in entry_escape["errors"]))
+
+    def test_orphan_chapter_mentioned_only_in_code_fence_still_flagged(self):
+        with tempfile.TemporaryDirectory() as td:
+            skill = make_valid_kb(Path(td))
+            (skill / "chapters" / "ch02-orphan.md").write_text(
+                "# Chapter 2\n\nKey note (2:00).\n",
+                encoding="utf-8",
+            )
+            (skill / "SKILL.md").write_text(
+                (skill / "SKILL.md").read_text(encoding="utf-8")
+                + "\n```text\nchapters/ch02-orphan.md\n```\n",
+                encoding="utf-8",
+            )
+            report = vs.validate_skill(skill)
+            self.assertFalse(report["ok"])
+            self.assertTrue(any("orphan chapter" in e and "ch02-orphan.md" in e for e in report["errors"]))
+
+    def test_invalid_utf8_markdown_reports_error_cleanly(self):
+        with tempfile.TemporaryDirectory() as td:
+            skill = make_valid_kb(Path(td))
+            (skill / "bad.md").write_bytes(b"\xff\xfe\x00")
+            report = vs.validate_skill(skill)
+            self.assertFalse(report["ok"])
+            self.assertTrue(any("could not read as UTF-8" in e and "bad.md" in e for e in report["errors"]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

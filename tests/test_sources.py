@@ -29,9 +29,10 @@ class TestCaptions(unittest.TestCase):
                                   {"start_time": 60, "title": "After"}]}
 
     def convert(self, lang, downloader):
-        argv = ["fetch_transcript.py", "sample", "--lang", lang, "--workdir", str(self.work)]
+        url = "https://example.test/sample"
+        argv = ["fetch_transcript.py", url, "--lang", lang, "--workdir", str(self.work)]
         with patch.object(sys, "argv", argv), patch.object(ft.shutil, "which", return_value="yt-dlp"), \
-                patch.object(ft, "list_videos", return_value=["sample"]), \
+                patch.object(ft, "list_videos", return_value=[url]), \
                 patch.object(ft, "get_info", return_value=self.info), \
                 patch.object(ft, "run", side_effect=downloader), \
                 contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
@@ -95,8 +96,11 @@ class TestCaptions(unittest.TestCase):
         self.assertEqual(self.source()["caption_status"], "unavailable")
 
     def test_playlist_skips_metadata_failure_and_keeps_valid_videos(self):
+        bad_url = "https://example.test/bad"
+        good_url = "https://example.test/good"
+
         def fake_info(url):
-            if url == "bad":
+            if url == bad_url:
                 raise ft.MetadataFetchError("private video")
             return self.info
 
@@ -108,10 +112,10 @@ class TestCaptions(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 1)
 
         stdout = io.StringIO()
-        argv = ["fetch_transcript.py", "playlist", "--lang", "bn", "--workdir", str(self.work)]
+        argv = ["fetch_transcript.py", "https://example.test/playlist", "--lang", "bn", "--workdir", str(self.work)]
         with patch.object(sys, "argv", argv), \
                 patch.object(ft.shutil, "which", return_value="yt-dlp"), \
-                patch.object(ft, "list_videos", return_value=["bad", "good"]), \
+                patch.object(ft, "list_videos", return_value=[bad_url, good_url]), \
                 patch.object(ft, "get_info", side_effect=fake_info), \
                 patch.object(ft, "run", side_effect=download), \
                 contextlib.redirect_stderr(io.StringIO()), \
@@ -129,11 +133,11 @@ class TestCaptions(unittest.TestCase):
         self.assertEqual(summary["skipped"], 1)
 
     def test_single_video_metadata_failure_exits_after_writing_metadata(self):
-        argv = ["fetch_transcript.py", "bad", "--lang", "en", "--workdir", str(self.work)]
+        argv = ["fetch_transcript.py", "https://example.test/bad", "--lang", "en", "--workdir", str(self.work)]
         fail = subprocess.CompletedProcess(["yt-dlp"], 1, stdout="", stderr="ERROR: Private video")
         with patch.object(sys, "argv", argv), \
                 patch.object(ft.shutil, "which", return_value="yt-dlp"), \
-                patch.object(ft, "list_videos", return_value=["bad"]), \
+                patch.object(ft, "list_videos", return_value=["https://example.test/bad"]), \
                 patch.object(ft, "run", return_value=fail), \
                 contextlib.redirect_stderr(io.StringIO()), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -233,6 +237,138 @@ class TestCaptions(unittest.TestCase):
             idx = cmd.index("--cookies-from-browser")
             self.assertEqual(cmd[idx + 1], "chrome")
 
+    def test_flag_like_url_rejected_and_ytdlp_uses_double_dash(self):
+        argv = ["fetch_transcript.py", "--workdir", str(self.work), "--", "--exec=echo pwned"]
+        with patch.object(sys, "argv", argv), \
+                patch.object(ft.shutil, "which", return_value="yt-dlp"), \
+                patch.object(ft, "run", side_effect=AssertionError("yt-dlp must not run")), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                ft.main()
+        meta = json.loads((self.work / "metadata.json").read_text())
+        self.assertEqual(meta["sources"][0]["caption_status"], "parse_failed")
+        self.assertIn("local file not found", meta["sources"][0]["caption_error"])
+
+        seen_cmds = []
+        url = "https://example.test/sample"
+
+        def fake_run(cmd):
+            seen_cmds.append(cmd)
+            if "--flat-playlist" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"_type": "video"}), stderr="")
+            if "-J" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(self.info), stderr="")
+            out = Path(cmd[cmd.index("-o") + 1]).parent / "renamed_id.bn.vtt"
+            out.write_text("WEBVTT\n\n00:01.000 --> 00:02.000\nhello\n", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        argv2 = ["fetch_transcript.py", url, "--lang", "bn", "--workdir", str(self.work)]
+        with patch.object(sys, "argv", argv2), \
+                patch.object(ft.shutil, "which", return_value="yt-dlp"), \
+                patch.object(ft, "run", side_effect=fake_run), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ft.main()
+        self.assertEqual(len(seen_cmds), 3)
+        for cmd in seen_cmds:
+            self.assertEqual(cmd[-2:], ["--", url])
+
+    def test_vtt_preserves_generics_handles_spaced_blank_lines_and_splits_chapters(self):
+        vtt = self.work / "tech.vtt"
+        vtt.write_text(
+            "WEBVTT\n"
+            "Language: fr\n"
+            "   \n"
+            "00:00.000 --> 00:03.000\n"
+            "Use std::vector<int> when if (a < b && c > d)\n"
+            "\t  \n"
+            "00:59.000 --> 01:02.000\n"
+            "before <00:01:00.200><c>after the break</c>\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(ft.extract_vtt_language(vtt), "fr")
+        events = ft.parse_vtt(vtt, chapter_starts=[0, 60])
+        self.assertEqual(
+            events,
+            [
+                (0.0, "Use std::vector<int> when if (a < b && c > d)"),
+                (59.0, "before"),
+                (60.2, "after the break"),
+            ],
+        )
+
+    def test_local_vtt_without_lang_uses_vtt_header_or_none(self):
+        vtt = self.work / "fr_talk.vtt"
+        vtt.write_text(
+            "WEBVTT\nLanguage: fr\n\n00:00.000 --> 00:01.000\nbonjour\n",
+            encoding="utf-8",
+        )
+        srt = self.work / "unknown.srt"
+        srt.write_text(
+            "1\n00:00:00,000 --> 00:00:01,000\nsalut\n",
+            encoding="utf-8",
+        )
+        argv = ["fetch_transcript.py", str(vtt), str(srt), "--workdir", str(self.work)]
+        with patch.object(sys, "argv", argv), \
+                patch.object(ft.shutil, "which", return_value=None), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ft.main()
+        meta = json.loads((self.work / "metadata.json").read_text())
+        self.assertEqual(meta["sources"][0]["caption_language"], "fr")
+        self.assertIsNone(meta["sources"][1]["caption_language"])
+
+    def test_missing_local_file_does_not_call_ytdlp(self):
+        missing = self.work / "does_not_exist.vtt"
+        argv = ["fetch_transcript.py", str(missing), "--workdir", str(self.work)]
+        with patch.object(sys, "argv", argv), \
+                patch.object(ft.shutil, "which", return_value=None), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                ft.main()
+        meta = json.loads((self.work / "metadata.json").read_text())
+        self.assertEqual(meta["sources"][0]["caption_status"], "parse_failed")
+        self.assertIn("local file not found", meta["sources"][0]["caption_error"])
+
+    def test_multi_url_list_videos_failure_continues_to_next_url(self):
+        bad_url = "https://example.test/broken"
+        good_url = "https://example.test/ok"
+
+        def fake_list(url, max_videos):
+            if url == bad_url:
+                raise ft.MetadataFetchError("404 not found")
+            return [good_url]
+
+        def download(cmd):
+            if "--write-subs" in cmd:
+                out = Path(cmd[cmd.index("-o") + 1]).parent / "sample.bn.json3"
+                out.write_text('{"events":[{"tStartMs":1000,"segs":[{"utf8":"second survived"}]}]}')
+                return subprocess.CompletedProcess(cmd, 0)
+            return subprocess.CompletedProcess(cmd, 1)
+
+        argv = ["fetch_transcript.py", bad_url, good_url, "--lang", "bn", "--workdir", str(self.work)]
+        with patch.object(sys, "argv", argv), \
+                patch.object(ft.shutil, "which", return_value="yt-dlp"), \
+                patch.object(ft, "list_videos", side_effect=fake_list), \
+                patch.object(ft, "get_info", return_value=self.info), \
+                patch.object(ft, "run", side_effect=download), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ft.main()
+        meta = json.loads((self.work / "metadata.json").read_text())
+        self.assertEqual(meta["total_sources"], 2)
+        self.assertEqual(meta["sources"][0]["caption_status"], "metadata_failed")
+        self.assertEqual(meta["sources"][1]["caption_status"], "ok")
+        self.assertIn("second survived", (self.work / "full_text.txt").read_text())
+
+    def test_subprocess_timeout_converted_to_exit_124(self):
+        with patch.object(ft.subprocess, "run", side_effect=subprocess.TimeoutExpired(["yt-dlp"], 120)):
+            proc = ft.run(["yt-dlp", "https://example.test/slow"])
+        self.assertEqual(proc.returncode, 124)
+        self.assertIn("timed out", proc.stderr)
+
 
 class TestFrameRange(unittest.TestCase):
     def test_timestamp_formats(self):
@@ -241,6 +377,21 @@ class TestFrameRange(unittest.TestCase):
         for bad in ("-1", "1:60", "nan"):
             with self.assertRaises(argparse.ArgumentTypeError):
                 ef.timestamp(bad)
+
+    def test_extract_frames_rejects_flag_and_missing_local_file(self):
+        flag_proc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/extract_frames.py"), "--", "--exec=id"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(flag_proc.returncode, 0)
+        self.assertIn("starts with '-'", flag_proc.stderr)
+
+        missing_proc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/extract_frames.py"), "./no_such_video.mp4"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(missing_proc.returncode, 0)
+        self.assertIn("local video file not found", missing_proc.stderr)
 
     @unittest.skipUnless(all(shutil.which(x) for x in ("yt-dlp", "ffmpeg", "ffprobe")),
                          "media tools required for the local recording")
@@ -303,3 +454,15 @@ class TestFrameRange(unittest.TestCase):
                                                "-vf", "scale=1:1", "-pix_fmt", "rgb24",
                                                "-f", "rawvideo", "-"], timeout=10)
                 self.assertGreater(rgb[expected_channel], 200)
+
+            stale_dir = work / "frames_lecture"
+            stale_dir.mkdir(parents=True, exist_ok=True)
+            stale_file = stale_dir / "f0099.jpg"
+            stale_file.write_bytes(b"stale")
+            rerun = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/extract_frames.py"), str(local_video),
+                 "--workdir", temp, "--max-frames", "5"],
+                capture_output=True, text=True, timeout=45,
+            )
+            self.assertEqual(rerun.returncode, 0, rerun.stderr)
+            self.assertFalse(stale_file.exists(), "select_frames must clear stale f*.jpg files")

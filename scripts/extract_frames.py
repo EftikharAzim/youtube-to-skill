@@ -31,10 +31,28 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlencode
 
+PROBE_TIMEOUT_S = 60
+DOWNLOAD_TIMEOUT_S = 600
+FFMPEG_TIMEOUT_S = 600
+HTTP_URL_RE = re.compile(r"^https?://", re.I)
+
 
 def die(msg: str, code: int = 1):
     print(f"ERROR: {msg}", file=sys.stderr)
     sys.exit(code)
+
+
+def is_http_url(value: str) -> bool:
+    return bool(HTTP_URL_RE.match(value or ""))
+
+
+def _run_cmd(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            cmd, 124, stdout="", stderr=f"command timed out after {timeout}s"
+        )
 
 
 def fmt_ts(seconds: float) -> str:
@@ -69,9 +87,11 @@ def check_env():
 def get_expected_duration(url: str, cookies_from_browser: str | None = None) -> float | None:
     """Ask yt-dlp for the video's reported duration (seconds) without downloading."""
     cookie_args = ["--cookies-from-browser", cookies_from_browser] if cookies_from_browser else []
-    p = subprocess.run(
-        ["yt-dlp", "--no-playlist", "--no-warnings", *cookie_args, "--print", "%(duration)s", url],
-        capture_output=True, text=True)
+    p = _run_cmd(
+        ["yt-dlp", "--no-playlist", "--no-warnings", *cookie_args,
+         "--print", "%(duration)s", "--", url],
+        PROBE_TIMEOUT_S,
+    )
     if p.returncode != 0:
         return None
     try:
@@ -82,10 +102,11 @@ def get_expected_duration(url: str, cookies_from_browser: str | None = None) -> 
 
 def probe_duration(video: Path) -> float | None:
     """Read the actual duration (seconds) of a downloaded file via ffprobe."""
-    p = subprocess.run(
+    p = _run_cmd(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration",
          "-of", "default=noprint_wrappers=1:nokey=1", str(video)],
-        capture_output=True, text=True)
+        PROBE_TIMEOUT_S,
+    )
     try:
         return float(p.stdout.strip())
     except ValueError:
@@ -102,6 +123,8 @@ def download_video(url: str, height: int, workdir: Path, start=0, end=None,
     downstream if left unchecked (observed in production: a 66min video yielding
     6 frames of unrelated content).
     """
+    if not is_http_url(url):
+        die(f"unsupported or unsafe URL: {url}")
     cookie_args = ["--cookies-from-browser", cookies_from_browser] if cookies_from_browser else []
     expected = get_expected_duration(url, cookies_from_browser)
     section = []
@@ -116,11 +139,12 @@ def download_video(url: str, height: int, workdir: Path, start=0, end=None,
     out_tpl = str(workdir / "video_%(id)s.%(ext)s")
 
     for attempt in (1, 2):
-        p = subprocess.run(
+        p = _run_cmd(
             ["yt-dlp", "-f", fmt, "--no-playlist", "--no-warnings", *cookie_args, *section,
              "--retries", "5", "--fragment-retries", "5",
-             "-o", out_tpl, "--print", "after_move:filepath", "--no-simulate", url],
-            capture_output=True, text=True)
+             "-o", out_tpl, "--print", "after_move:filepath", "--no-simulate", "--", url],
+            DOWNLOAD_TIMEOUT_S,
+        )
         if p.returncode != 0:
             if attempt == 1:
                 continue
@@ -147,14 +171,19 @@ def download_video(url: str, height: int, workdir: Path, start=0, end=None,
 
 
 def select_frames(video: Path, frames_dir: Path, selector: str,
-                  input_args: list[str] | None = None) -> list:
+                  input_args: list[str] | None = None,
+                  normalize_pts: bool = False) -> list:
     """Pair every selected image with its decoded presentation timestamp."""
     frames_dir.mkdir(parents=True, exist_ok=True)
-    p = subprocess.run(
+    for stale in frames_dir.glob("f*.jpg"):
+        stale.unlink()
+    vf_prefix = "setpts=PTS-STARTPTS," if normalize_pts else ""
+    p = _run_cmd(
         ["ffmpeg", "-hide_banner", "-nostdin", *(input_args or []), "-i", str(video),
-         "-vf", f"select='{selector}',showinfo",
+         "-vf", f"{vf_prefix}select='{selector}',showinfo",
          "-fps_mode", "vfr", "-q:v", "3", str(frames_dir / "f%04d.jpg")],
-        capture_output=True, text=True)
+        FFMPEG_TIMEOUT_S,
+    )
     if p.returncode != 0:
         die(f"ffmpeg failed:\n{p.stderr.strip()[-800:]}")
     times = [float(m) for m in re.findall(r"\bpts_time:\s*([^\s]+)", p.stderr)]
@@ -167,14 +196,14 @@ def select_frames(video: Path, frames_dir: Path, selector: str,
 
 
 def uniform_sample(video: Path, frames_dir: Path, duration: float, count: int,
-                   input_args: list[str] | None = None) -> list:
+                   input_args: list[str] | None = None,
+                   normalize_pts: bool = False) -> list:
     """Select the first available frame in each time bucket, keeping its actual PTS."""
-    for f in frames_dir.glob("f*.jpg"):
-        f.unlink()
     interval = duration / count
     selector = (f"lt(t,{duration})*(isnan(prev_selected_t)"
                 f"+gt(floor(t/{interval}),floor(prev_selected_t/{interval})))")
-    return select_frames(video, frames_dir, selector, input_args=input_args)
+    return select_frames(video, frames_dir, selector, input_args=input_args,
+                         normalize_pts=normalize_pts)
 
 
 def subsample(frames: list, max_frames: int) -> list:
@@ -223,8 +252,12 @@ def main():
     if args.max_frames < 1:
         ap.error("--max-frames must be at least 1")
 
+    if args.url.startswith("-"):
+        die(f"invalid video path or URL (starts with '-'): {args.url}")
+    is_local = not is_http_url(args.url)
     local_path = Path(args.url)
-    is_local = local_path.is_file()
+    if is_local and not local_path.is_file():
+        die(f"local video file not found: {args.url}")
     required_tools = ("ffmpeg", "ffprobe") if is_local else ("yt-dlp", "ffmpeg", "ffprobe")
     for tool in required_tools:
         if not shutil.which(tool):
@@ -255,7 +288,7 @@ def main():
             if args.end is not None:
                 seek_args.extend(["-t", str(clip_duration)])
             frames = uniform_sample(video, frames_dir, clip_duration, args.max_frames,
-                                    input_args=seek_args)
+                                    input_args=seek_args, normalize_pts=True)
             duration = clip_duration
         else:
             print("Detecting scene changes…", file=sys.stderr)

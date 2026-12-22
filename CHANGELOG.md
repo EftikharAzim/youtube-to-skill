@@ -2,6 +2,19 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with semantic versioning.
 
+## [1.1.1] - 2026-12-23
+
+### Fixed
+- **Security:** Added `--` option terminator and `http://`/`https://` URL validation before every `yt-dlp` call in `fetch_transcript.py` and `extract_frames.py`, and rejected flag-like positional inputs.
+- **Security:** Enforced skill-directory containment on `--entry` and relative Markdown links in `validate_skill.py`, preventing path traversal escapes outside the skill folder.
+- **Correctness:** Replaced greedy `<[^>]+>` tag stripping in VTT/SRT parsing with an explicit cue-tag and inline-timestamp regex so C++ generics (`std::vector<int>`) and comparisons (`a < b && c > d`) survive intact.
+- **Correctness:** Split VTT/SRT blocks on whitespace-only separator lines, added VTT inline-timestamp chapter-boundary splitting (`chapter_starts`), and read WebVTT `Language:` headers instead of defaulting local files to `en`.
+- **Reliability:** Added subprocess timeouts (`120s` in `fetch_transcript.py`; `60s`/`600s` in `extract_frames.py`), routed non-`http(s)` inputs strictly as local paths (failing clearly when missing), isolated `list_videos` failures across multi-URL runs, probed downloaded subtitle files by extension in temp dirs, and cleared stale `f*.jpg` files in `select_frames` (plus `setpts=PTS-STARTPTS` normalization for local ranged seeks).
+- **Validator:** Switched orphan chapter detection to parsed Markdown links from `entry_path` and handled unreadable/non-UTF-8 Markdown files as structured errors.
+
+### Changed
+- Shared block parsing between `parse_vtt` and `parse_srt` and replaced repeated `cookies_from_browser` branches with `_call_with_cookies`.
+
 ## [1.1.0] - 2026-12-23
 
 ### Added

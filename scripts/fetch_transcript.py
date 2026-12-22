@@ -38,7 +38,17 @@ from typing import NamedTuple
 
 PARA_GAP_S = 4.0      # start a new paragraph after a silence gap this long
 PARA_MAX_S = 45.0     # or when the running paragraph exceeds this duration
+CMD_TIMEOUT_S = 120   # per-command timeout for yt-dlp calls
 SUBTITLE_SUFFIXES = (".json3", ".vtt", ".srt")
+HTTP_URL_RE = re.compile(r"^https?://", re.I)
+CAPTION_TAG_RE = re.compile(
+    r"</?(?:c(?:\.[^>\s]+)?|v(?:\s+[^>]*)?|i|b|u|lang(?:\s+[^>]*)?|ruby|rt|font(?:\s+[^>]*)?)>"
+    r"|<\d+:\d+(?::\d+)?\.\d+>",
+    re.I,
+)
+INLINE_VTT_TS_RE = re.compile(r"<(\d+:\d+(?::\d+)?\.\d+)>")
+BLOCK_SPLIT_RE = re.compile(r"(?:\r?\n[ \t]*){2,}")
+VTT_LANG_RE = re.compile(r"^Language:\s*(\S+)", re.I)
 
 
 def die(msg: str, code: int = 1):
@@ -53,8 +63,13 @@ def fmt_ts(seconds: float) -> str:
     return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
 
 
-def run(cmd: list) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True)
+def run(cmd: list, timeout: int = CMD_TIMEOUT_S) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            cmd, 124, stdout="", stderr=f"command timed out after {timeout}s"
+        )
 
 
 def check_env():
@@ -65,6 +80,20 @@ def check_env():
     ver = run(["yt-dlp", "--version"]).stdout.strip()
     print(f"yt-dlp : OK ({ver}) at {ytdlp}")
     print("network: not tested — first real fetch will tell")
+
+
+def is_http_url(value: str) -> bool:
+    return bool(HTTP_URL_RE.match(value or ""))
+
+
+def _require_http_url(url: str) -> str:
+    if not is_http_url(url):
+        raise MetadataFetchError(f"unsupported or unsafe URL: {url}")
+    return url
+
+
+def _call_with_cookies(fn, *args, cookies=None):
+    return fn(*args, cookies) if cookies else fn(*args)
 
 
 def _cookie_args(cookies_from_browser) -> list:
@@ -82,10 +111,14 @@ def _format_ytdlp_error(stderr: str) -> str:
 def search_videos(query: str, max_results: int, cookies_from_browser=None) -> list:
     """YouTube search via yt-dlp's ytsearch pseudo-URL; returns result dicts."""
     p = run(["yt-dlp", "--flat-playlist", "-J", "--no-warnings",
-             *_cookie_args(cookies_from_browser), f"ytsearch{max_results}:{query}"])
+             *_cookie_args(cookies_from_browser), "--", f"ytsearch{max_results}:{query}"])
     if p.returncode != 0:
         die(f"search failed:\n{_format_ytdlp_error(p.stderr)}")
-    entries = [e for e in (json.loads(p.stdout).get("entries") or []) if e]
+    try:
+        payload = json.loads(p.stdout)
+    except json.JSONDecodeError as exc:
+        die(f"search returned invalid JSON: {exc}")
+    entries = [e for e in (payload.get("entries") or []) if e]
     return [{
         "title": e.get("title"),
         "channel": e.get("channel") or e.get("uploader"),
@@ -97,11 +130,17 @@ def search_videos(query: str, max_results: int, cookies_from_browser=None) -> li
 
 def list_videos(url: str, max_videos: int, cookies_from_browser=None) -> list:
     """Expand a URL (single video or playlist) into a list of video URLs."""
+    _require_http_url(url)
     p = run(["yt-dlp", "--flat-playlist", "-J", "--no-warnings",
-             *_cookie_args(cookies_from_browser), url])
+             *_cookie_args(cookies_from_browser), "--", url])
     if p.returncode != 0:
-        die(f"yt-dlp could not read {url}\n{_format_ytdlp_error(p.stderr)}")
-    info = json.loads(p.stdout)
+        raise MetadataFetchError(
+            f"yt-dlp could not read {url}: {_format_ytdlp_error(p.stderr)}"
+        )
+    try:
+        info = json.loads(p.stdout)
+    except json.JSONDecodeError as exc:
+        raise MetadataFetchError(f"yt-dlp returned invalid JSON for {url}: {exc}")
     if info.get("_type") == "playlist":
         entries = [e for e in info.get("entries") or [] if e]
         urls = [e.get("url") or f"https://www.youtube.com/watch?v={e['id']}" for e in entries]
@@ -114,8 +153,9 @@ def list_videos(url: str, max_videos: int, cookies_from_browser=None) -> list:
 
 
 def get_info(url: str, cookies_from_browser=None) -> dict:
+    _require_http_url(url)
     p = run(["yt-dlp", "-J", "--no-playlist", "--no-warnings",
-             *_cookie_args(cookies_from_browser), url])
+             *_cookie_args(cookies_from_browser), "--", url])
     if p.returncode != 0:
         raise MetadataFetchError(
             f"yt-dlp could not fetch metadata for {url}: {_format_ytdlp_error(p.stderr)}"
@@ -143,6 +183,7 @@ class CaptionDownloadError(Exception):
 
 def download_captions(url, info, lang, workdir, cookies_from_browser=None):
     """Try advertised tracks, preferring manual captions and exact language matches."""
+    _require_http_url(url)
     failures = []
     cookie_flags = _cookie_args(cookies_from_browser)
     for key, flag, kind in (("subtitles", "--write-subs", "manual"),
@@ -156,14 +197,18 @@ def download_captions(url, info, lang, workdir, cookies_from_browser=None):
                 result = run(["yt-dlp", "--skip-download", "--no-playlist", other_off, flag,
                               *cookie_flags, "--sub-langs", re.escape(code),
                               "--sub-format", "json3/vtt/srt",
-                              "-o", str(dest / "%(id)s.%(ext)s"), url])
+                              "-o", str(dest / "%(id)s.%(ext)s"), "--", url])
                 path = None
                 ext = None
                 if result.returncode == 0:
                     for candidate in ("json3", "vtt", "srt"):
-                        p = dest / f"{info['id']}.{code}.{candidate}"
-                        if p.is_file():
-                            path, ext = p, candidate
+                        exact = dest / f"{info['id']}.{code}.{candidate}"
+                        if exact.is_file():
+                            path, ext = exact, candidate
+                            break
+                        matches = sorted(dest.glob(f"*.{candidate}"))
+                        if matches:
+                            path, ext = matches[0], candidate
                             break
                 if path is not None:
                     try:
@@ -202,32 +247,78 @@ def parse_ts(value: str) -> float:
 
 
 def _clean_caption_text(raw: str) -> str:
-    text = re.sub(r"<[^>]+>", "", raw)
+    text = CAPTION_TAG_RE.sub("", raw)
     text = html.unescape(text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def extract_vtt_language(path: Path):
+    """Read an optional WebVTT header 'Language:' value."""
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return None
+    first_block = BLOCK_SPLIT_RE.split(raw.strip(), maxsplit=1)[0]
+    for line in first_block.splitlines():
+        m = VTT_LANG_RE.match(line.strip())
+        if m:
+            return m.group(1)
+    return None
+
+
+def _read_subtitle_blocks(path: Path, timing_re, skip_vtt_headers: bool = False) -> list:
+    raw = path.read_text(encoding="utf-8-sig")
+    raw_cues = []
+    for block in BLOCK_SPLIT_RE.split(raw.strip()):
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        if skip_vtt_headers:
+            head = lines[0].upper()
+            if (head.startswith("WEBVTT") or head.startswith("NOTE")
+                    or head.startswith("STYLE") or head.startswith("REGION")):
+                continue
+        m = timing_re.match(lines[0])
+        text_idx = 1
+        if not m and len(lines) > 1:
+            m = timing_re.match(lines[1])
+            text_idx = 2
+        if not m:
+            continue
+        raw_cues.append((parse_ts(m.group(1)), lines[text_idx:]))
+    return raw_cues
+
+
+def _dedupe_rolling_lines(raw_cues: list) -> list:
+    """Collapse rolling auto-caption overlap while keeping raw lines for new content."""
+    kept = []
+    prev_cleaned = []
+    for start_s, lines in raw_cues:
+        pairs = [(ln, _clean_caption_text(ln)) for ln in lines]
+        pairs = [(raw_ln, clean_ln) for raw_ln, clean_ln in pairs if clean_ln]
+        if not pairs:
+            continue
+        cleaned = [clean_ln for _, clean_ln in pairs]
+        overlap = 0
+        max_ov = min(len(prev_cleaned), len(cleaned))
+        for k in range(max_ov, 0, -1):
+            if prev_cleaned[-k:] == cleaned[:k]:
+                overlap = k
+                break
+        prev_cleaned = cleaned
+        new_raw = [raw_ln for raw_ln, _ in pairs[overlap:]]
+        if new_raw:
+            kept.append((start_s, new_raw))
+    return kept
 
 
 def _dedupe_rolling_cues(raw_cues: list) -> list:
     """Collapse rolling auto-caption overlap while keeping each new line's start time."""
     events = []
-    prev_lines = []
     last_text = None
-    for start_s, lines in raw_cues:
-        cleaned = [c for c in (_clean_caption_text(ln) for ln in lines) if c]
-        if not cleaned:
-            continue
-        overlap = 0
-        max_ov = min(len(prev_lines), len(cleaned))
-        for k in range(max_ov, 0, -1):
-            if prev_lines[-k:] == cleaned[:k]:
-                overlap = k
-                break
-        new_lines = cleaned[overlap:]
-        prev_lines = cleaned
-        if not new_lines:
-            continue
-        text = " ".join(new_lines)
-        if text != last_text:
+    for start_s, new_raw in _dedupe_rolling_lines(raw_cues):
+        text = " ".join(_clean_caption_text(ln) for ln in new_raw).strip()
+        if text and text != last_text:
             events.append((start_s, text))
             last_text = text
     return events
@@ -235,49 +326,52 @@ def _dedupe_rolling_cues(raw_cues: list) -> list:
 
 def parse_vtt(path: Path, chapter_starts=()) -> list:
     """WebVTT → list of (start_seconds, text) caption events."""
-    raw = path.read_text(encoding="utf-8-sig")
-    raw_cues = []
     timing_re = re.compile(
         r"(\d+:\d+(?::\d+)?\.\d+)\s*-->\s*(\d+:\d+(?::\d+)?\.\d+)"
     )
-    for block in re.split(r"\r?\n\r?\n", raw.strip()):
-        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
-        if not lines:
+    raw_cues = _read_subtitle_blocks(path, timing_re, skip_vtt_headers=True)
+    if not chapter_starts:
+        return _dedupe_rolling_cues(raw_cues)
+
+    events = []
+    last_text = None
+    for start_s, new_raw in _dedupe_rolling_lines(raw_cues):
+        joined = " ".join(new_raw)
+        if not INLINE_VTT_TS_RE.search(joined):
+            text = _clean_caption_text(joined)
+            if text and text != last_text:
+                events.append((start_s, text))
+                last_text = text
             continue
-        head = lines[0].upper()
-        if (head.startswith("WEBVTT") or head.startswith("NOTE")
-                or head.startswith("STYLE") or head.startswith("REGION")):
-            continue
-        m = timing_re.match(lines[0])
-        text_idx = 1
-        if not m and len(lines) > 1:
-            m = timing_re.match(lines[1])
-            text_idx = 2
-        if not m:
-            continue
-        raw_cues.append((parse_ts(m.group(1)), lines[text_idx:]))
-    return _dedupe_rolling_cues(raw_cues)
+        parts = INLINE_VTT_TS_RE.split(joined)
+        segments = [(start_s, parts[0])]
+        for idx in range(1, len(parts), 2):
+            segments.append((parse_ts(parts[idx]), parts[idx + 1]))
+        groups = []
+        previous_chapter = None
+        for seg_ts, seg_text in segments:
+            cleaned = _clean_caption_text(seg_text)
+            if not cleaned:
+                continue
+            chapter = bisect_right(chapter_starts, seg_ts)
+            if chapter != previous_chapter:
+                groups.append((seg_ts, []))
+                previous_chapter = chapter
+            groups[-1][1].append(cleaned)
+        for group_start, group_parts in groups:
+            text = " ".join(group_parts).strip()
+            if text and text != last_text:
+                events.append((group_start, text))
+                last_text = text
+    return events
 
 
 def parse_srt(path: Path, chapter_starts=()) -> list:
     """SRT → list of (start_seconds, text) caption events."""
-    raw = path.read_text(encoding="utf-8-sig")
-    raw_cues = []
     timing_re = re.compile(
         r"(\d+:\d+:\d+[,.]\d+)\s*-->\s*(\d+:\d+:\d+[,.]\d+)"
     )
-    for block in re.split(r"\r?\n\r?\n", raw.strip()):
-        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
-        if not lines:
-            continue
-        m = timing_re.match(lines[0])
-        text_idx = 1
-        if not m and len(lines) > 1:
-            m = timing_re.match(lines[1])
-            text_idx = 2
-        if not m:
-            continue
-        raw_cues.append((parse_ts(m.group(1)), lines[text_idx:]))
+    raw_cues = _read_subtitle_blocks(path, timing_re, skip_vtt_headers=False)
     return _dedupe_rolling_cues(raw_cues)
 
 
@@ -380,7 +474,8 @@ def render_video(info: dict, paras: list, kind: str) -> str:
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("urls", nargs="*", help="YouTube URLs or local subtitle files (.json3, .vtt, .srt)")
-    ap.add_argument("--lang", default="en", help="caption language code (default: en)")
+    ap.add_argument("--lang", default=None,
+                    help="caption language code (default: en for YouTube; header/unspecified for local files)")
     ap.add_argument("--workdir", default=None, help="output work directory")
     ap.add_argument("--max-videos", type=int, default=25, help="playlist cap (default: 25)")
     ap.add_argument("--cookies-from-browser", default=None,
@@ -399,16 +494,16 @@ def main():
     if args.search:
         if not shutil.which("yt-dlp"):
             die("yt-dlp not found on PATH. Install: brew install yt-dlp")
-        if args.cookies_from_browser:
-            results = search_videos(args.search, args.max_results, args.cookies_from_browser)
-        else:
-            results = search_videos(args.search, args.max_results)
+        results = _call_with_cookies(
+            search_videos, args.search, args.max_results, cookies=args.cookies_from_browser
+        )
         print(json.dumps(results, indent=2, ensure_ascii=False))
         return
     if not args.urls:
         ap.error("at least one URL or subtitle file is required (or use --search / --check)")
 
-    items = [("local", Path(u)) if Path(u).is_file() else ("remote", u) for u in args.urls]
+    remote_lang = args.lang or "en"
+    items = [("remote", u) if is_http_url(u) else ("local", Path(u)) for u in args.urls]
     has_remote = any(kind == "remote" for kind, _ in items)
     if has_remote and not shutil.which("yt-dlp"):
         die("yt-dlp not found on PATH. Install: brew install yt-dlp")
@@ -416,19 +511,35 @@ def main():
     workdir = Path(args.workdir) if args.workdir else Path(tempfile.mkdtemp(prefix="yt_skill_work."))
     workdir.mkdir(parents=True, exist_ok=True)
 
-    work_items = []
-    for kind, target in items:
+    sections, sources, work_items = [], [], []
+    for idx, (kind, target) in enumerate(items, 1):
         if kind == "local":
             work_items.append(("local", target))
-        elif args.cookies_from_browser:
-            for u in list_videos(target, args.max_videos, args.cookies_from_browser):
-                work_items.append(("remote", u))
-        else:
-            for u in list_videos(target, args.max_videos):
-                work_items.append(("remote", u))
+            continue
+        try:
+            expanded = _call_with_cookies(
+                list_videos, target, args.max_videos, cookies=args.cookies_from_browser
+            )
+        except MetadataFetchError as exc:
+            sources.append({
+                "id": f"u{idx}",
+                "title": None,
+                "url": target,
+                "channel": None,
+                "duration_s": None,
+                "captions": None,
+                "caption_language": None,
+                "caption_status": "metadata_failed",
+                "caption_error": str(exc),
+                "words": 0,
+                "chapters": [],
+            })
+            print(f"[expand {idx}/{len(items)}] SKIPPED ({target}): {exc}", file=sys.stderr)
+            continue
+        for u in expanded:
+            work_items.append(("remote", u))
     print(f"Videos to process: {len(work_items)}", file=sys.stderr)
 
-    sections, sources = [], []
     for i, (item_kind, target) in enumerate(work_items, 1):
         if item_kind == "local":
             local_path = target
@@ -447,6 +558,11 @@ def main():
                 "chapters": [],
             }
             sources.append(source)
+            if not local_path.is_file():
+                msg = f"local file not found: {local_path}"
+                source.update(caption_status="parse_failed", caption_error=msg)
+                print(f"  WARNING: {msg}", file=sys.stderr)
+                continue
             try:
                 events = parse_subtitle_file(local_path)
                 if not events:
@@ -455,6 +571,9 @@ def main():
                 source.update(caption_status="parse_failed", caption_error=str(exc))
                 print(f"  WARNING: {exc}", file=sys.stderr)
                 continue
+            local_lang = args.lang or (
+                extract_vtt_language(local_path) if local_path.suffix.lower() == ".vtt" else None
+            )
             duration_s = int(events[-1][0])
             info = {
                 "id": local_path.stem,
@@ -469,7 +588,7 @@ def main():
             source.update(
                 duration_s=duration_s,
                 captions="local",
-                caption_language=args.lang,
+                caption_language=local_lang,
                 caption_status="ok",
                 words=sum(len(text.split()) for _, text in events),
             )
@@ -477,8 +596,7 @@ def main():
 
         vurl = target
         try:
-            info = (get_info(vurl, args.cookies_from_browser)
-                    if args.cookies_from_browser else get_info(vurl))
+            info = _call_with_cookies(get_info, vurl, cookies=args.cookies_from_browser)
         except MetadataFetchError as exc:
             sources.append({
                 "id": f"v{i}",
@@ -505,16 +623,17 @@ def main():
                   "chapters": [c.get("title") for c in chapters]}
         sources.append(source)
         try:
-            track = (download_captions(vurl, info, args.lang, workdir, args.cookies_from_browser)
-                     if args.cookies_from_browser
-                     else download_captions(vurl, info, args.lang, workdir))
+            track = _call_with_cookies(
+                download_captions, vurl, info, remote_lang, workdir,
+                cookies=args.cookies_from_browser,
+            )
         except CaptionDownloadError as exc:
             source.update(caption_status="download_failed", caption_error=str(exc))
             print(f"  WARNING: {exc}", file=sys.stderr)
             continue
         if track is None:
             source["caption_status"] = "unavailable"
-            print(f"  No '{args.lang}' caption track advertised for {title}", file=sys.stderr)
+            print(f"  No '{remote_lang}' caption track advertised for {title}", file=sys.stderr)
             continue
         starts = sorted(ch["start_time"] for ch in chapters)
         paras = events_to_paragraphs(track.events, starts, mark_cues=True)
@@ -534,7 +653,7 @@ def main():
         "total_words": total_words,
         "estimated_tokens": int(total_words * 1.35),
         "total_duration_s": sum(s.get("duration_s") or 0 for s in sources),
-        "lang": args.lang,
+        "lang": remote_lang,
         "sources": sources,
         "full_text_path": str(full_text),
     }

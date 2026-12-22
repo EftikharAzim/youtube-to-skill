@@ -116,13 +116,24 @@ def validate_skill(skill_dir: Path, entry_name: str = "SKILL.md") -> dict:
         return {"ok": False, "skill_dir": str(root), "entry": entry_name,
                 "errors": errors, "warnings": warnings, "stats": stats}
 
-    entry_path = root / entry_name
+    entry_path = (root / entry_name).resolve()
+    try:
+        entry_path.relative_to(root)
+    except ValueError:
+        errors.append(f"entry path escapes skill directory: {entry_name}")
+        return {"ok": False, "skill_dir": str(root), "entry": entry_name,
+                "errors": errors, "warnings": warnings, "stats": stats}
     if not entry_path.is_file():
         errors.append(f"missing entry file: {entry_name}")
         return {"ok": False, "skill_dir": str(root), "entry": entry_name,
                 "errors": errors, "warnings": warnings, "stats": stats}
 
-    entry_text = entry_path.read_text(encoding="utf-8")
+    try:
+        entry_text = entry_path.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError) as exc:
+        errors.append(f"{entry_name}: could not read as UTF-8 ({exc})")
+        return {"ok": False, "skill_dir": str(root), "entry": entry_name,
+                "errors": errors, "warnings": warnings, "stats": stats}
     stats["entry_words"] = len(entry_text.split())
     stats["entry_est_tokens"] = int(stats["entry_words"] * 1.35)
     stats["entry_bytes"] = len(entry_text.encode("utf-8"))
@@ -153,9 +164,15 @@ def validate_skill(skill_dir: Path, entry_name: str = "SKILL.md") -> dict:
         )
 
     # Check relative Markdown links across all Markdown files under skill_dir.
+    entry_linked_files: set[str] = set()
     for md_file in _iter_md_files(root):
         rel = md_file.relative_to(root).as_posix()
-        prose = strip_code_spans(md_file.read_text(encoding="utf-8"))
+        try:
+            md_text = md_file.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError) as exc:
+            errors.append(f"{rel}: could not read as UTF-8 ({exc})")
+            continue
+        prose = strip_code_spans(md_text)
         stats["files_checked"] += 1
         for m in re.finditer(r"\[[^\]]*\]\(([^)\n]+)\)", prose):
             raw_target = m.group(1).strip()
@@ -167,8 +184,15 @@ def validate_skill(skill_dir: Path, entry_name: str = "SKILL.md") -> dict:
             if not path_part:
                 continue
             resolved = (md_file.parent / path_part).resolve()
+            try:
+                rel_target = resolved.relative_to(root).as_posix()
+            except ValueError:
+                errors.append(f"{rel}: relative link escapes skill directory '{target}'")
+                continue
             if not resolved.exists():
                 errors.append(f"{rel}: broken relative link '{target}'")
+            elif md_file == entry_path:
+                entry_linked_files.add(rel_target)
 
     # Extra structural checks for generated knowledge-base skills with chapters/.
     chapters_dir = root / "chapters"
@@ -185,9 +209,12 @@ def validate_skill(skill_dir: Path, entry_name: str = "SKILL.md") -> dict:
         stats["chapters"] = len(chapter_files)
         for ch_file in chapter_files:
             ch_rel = ch_file.relative_to(root).as_posix()
-            if ch_rel not in entry_text:
+            if ch_rel not in entry_linked_files:
                 errors.append(f"{entry_name}: orphan chapter not referenced in entry file: {ch_rel}")
-            ch_text = ch_file.read_text(encoding="utf-8")
+            try:
+                ch_text = ch_file.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
             ch_prose = strip_code_spans(ch_text)
             if not TIMESTAMP_RE.search(ch_prose):
                 errors.append(f"{ch_rel}: missing timestamp citation (M:SS or H:MM:SS)")
