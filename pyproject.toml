@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "youtube-to-skill"
+version = "1.1.1"
+description = "Standalone helpers for turning videos into structured skills"
+readme = "README.md"
+requires-python = ">=3.8"
+
+[project.scripts]
+yt-skill-fetch = "youtube_to_skill.fetch_transcript:main"
+yt-skill-frames = "youtube_to_skill.extract_frames:main"
+yt-skill-validate = "youtube_to_skill.validate_skill:main"
+
+[tool.setuptools]
+packages = ["youtube_to_skill"]
+package-dir = { youtube_to_skill = "scripts" }

@@ -1,0 +1,4 @@
+include CHANGELOG.md CONTRIBUTING.md SKILL.md
+graft docs
+recursive-include examples *.md
+recursive-include tests *.py *.json3
