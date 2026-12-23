@@ -6,11 +6,13 @@
 
 [![CI](https://github.com/EftikharAzim/youtube-to-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/EftikharAzim/youtube-to-skill/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/EftikharAzim/youtube-to-skill)](https://github.com/EftikharAzim/youtube-to-skill/releases/latest)
+[![Agent Skills](https://img.shields.io/badge/Agent_Skills-Open_Standard-blueviolet.svg)](https://agentskills.io)
 [![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 [Quick start](#quick-start) ·
-[Real output](#real-output) ·
+[Why](#why) ·
+[Real conversions](#real-conversions) ·
 [Beyond YouTube](#beyond-youtube) ·
 [Usage](#usage) ·
 [How it works](#how-it-works) ·
@@ -20,9 +22,12 @@
 
 ![youtube-to-skill pipeline and measured token savings](docs/assets/overview.svg)
 
-A conference talk or lecture playlist leaves working memory fast. Pasting a full transcript into chat burns tokens on every follow-up, and summaries disappear in chat history. `youtube-to-skill` writes structured files once so your agent loads only the chapter matching your question, cites the timestamp, and links to that moment in the video. It also answers one-off questions in chat without creating any files.
+**How it works, in 3 steps:**
+1. **Point** your agent at a YouTube URL, playlist, or local subtitle/video file.
+2. **Confirm** the token estimate (and optional `ffmpeg` slide-capture pass) before any files are written.
+3. **Query on demand** in future sessions — your agent loads only the matching chapter, cites `(H:MM:SS)`, and links straight to that moment.
 
-The generated folder follows the same layout as [book-to-skill](https://github.com/virgiliojr94/book-to-skill) (MIT), so book-derived and video-derived skills behave identically.
+Built on the same layout as [book-to-skill](https://github.com/virgiliojr94/book-to-skill) (MIT), so book-derived and video-derived skills share one format.
 
 ## Quick start
 
@@ -46,13 +51,13 @@ git clone https://github.com/EftikharAzim/youtube-to-skill ~/.claude/skills/yout
 git clone https://github.com/EftikharAzim/youtube-to-skill ~/.copilot/skills/youtube-to-skill
 ```
 
-Cursor, Antigravity, and other [Agent Skills](https://agentskills.io) hosts read `SKILL.md` directories directly from `~/.agents/skills/` or their configured skill path.
+Cursor, Antigravity, and other [Agent Skills](https://agentskills.io) hosts read `SKILL.md` folders directly from `~/.agents/skills/` or their configured skill directory.
 
 </details>
 
 ### 2. Install external tools
 
-The scripts use only the Python 3.8+ standard library (`pip install` is not needed). Install `yt-dlp` for YouTube URLs, and `ffmpeg` only if you want the optional slide-capture pass. Local `.vtt`, `.srt`, and `.json3` files need neither.
+`scripts/` uses only the Python 3.8+ standard library (`pip install` is not needed). Install `yt-dlp` for YouTube URLs, and `ffmpeg` only for the optional slide-capture pass. Local `.vtt`, `.srt`, and `.json3` files need neither.
 
 | Platform | Command |
 |---|---|
@@ -62,9 +67,9 @@ The scripts use only the Python 3.8+ standard library (`pip install` is not need
 | Arch | `sudo pacman -S ffmpeg yt-dlp` |
 | Windows (Git Bash / PowerShell) | `winget install yt-dlp.yt-dlp Gyan.FFmpeg` |
 
-*(Distro `yt-dlp` packages go stale quickly on Debian/Ubuntu/Fedora, which is why `pipx` is recommended.)*
+*(Distro `yt-dlp` packages go stale quickly on Debian, Ubuntu, and Fedora, which is why `pipx` is recommended.)*
 
-### 3. Verify and use
+### 3. Verify and run
 
 Restart your agent so it discovers the skill, then check your tools:
 
@@ -73,52 +78,61 @@ python3 ~/.agents/skills/youtube-to-skill/scripts/fetch_transcript.py --check
 python3 ~/.agents/skills/youtube-to-skill/scripts/extract_frames.py --check
 ```
 
-Replace `~/.agents/skills/` with `~/.claude/skills/` or `~/.copilot/skills/` if you cloned there. Then ask in plain language:
+Replace `~/.agents/skills/` with `~/.claude/skills/` or `~/.copilot/skills/` if you cloned there, then ask in plain language:
 
 ```text
 What does this talk say about atomic commits? <youtube-url>
 Turn this playlist into a skill called yt-distributed-systems: <playlist-url>
 ```
 
-## Real output
+## Why
+
+A conference talk or lecture playlist leaves working memory a few weeks after you watch it. Pasting raw transcripts wastes context on every follow-up, and chat summaries disappear when the thread closes.
+
+| Capability | Paste transcript into chat | Plain transcript downloader | `youtube-to-skill` |
+|---|---|---|---|
+| Context loaded per follow-up | Entire transcript every turn | Entire file or manual grep | Index + 1 chapter |
+| On-screen code, tables, diagrams | Lost | Lost | Optional `ffmpeg` keyframe pass |
+| Multi-video playlists | Hits context limits | Separate raw text files | Unified skill, 1 chapter per video |
+| Timestamped citations | Often missing or guessed | Raw cue list | `(H:MM:SS)` + jump links |
+| Offline local `.vtt`/`.srt`/`.mp4` | Copy-paste text only | Usually unsupported | Built in (no `yt-dlp` for subtitles) |
+| Python dependencies | None | Usually `pip install` | Standard library only (Python 3.8+) |
+
+## Real conversions
+
+**Measured output sizes from real conversions** (`words × 1.35`, matching `scripts/fetch_transcript.py`):
+
+| Source | Videos / Runtime | Raw speech tokens | `SKILL.md` + 1 avg chapter | Reduction |
+|---|---:|---:|---:|---:|
+| FOSDEM 2026 Git talk (CC BY 4.0, in `examples/`) | 1 / 44:55 | ~9,767 (exact VTT) | ~1,771 | **5.5× smaller** |
+| ML neural-networks course | 10 / ~19h | ~200K (est.) | ~3,732 | **~54× smaller** |
+| DP workshop | 28 / ~26h53m | ~283K (est.) | ~2,466 | **~115× smaller** |
+| University DSA lectures | 61 / ~93h48m | ~988K (est.) | ~5,942 | **~166× smaller** |
+| Captionless resume-review series (visual-only) | 8 / 3h11m | 0 captions | ~2,652 | Slides via `ffmpeg` |
+
+*Methodology:* The FOSDEM 2026 talk row compares the checked-in CC BY 4.0 output directly against its 7,235-word VTT transcript (411 cues). For the four multi-video courses, index and chapter sizes are exact counts from real local conversions (third-party copyrighted courses are not redistributed here), and raw speech totals are conservative estimates at 130 words/min × 1.35.
+
+### What a query looks like
+
+Browse the full CC BY 4.0 sample at [examples/yt-shpilevoy-atomic-git/SKILL.example.md](examples/yt-shpilevoy-atomic-git/SKILL.example.md) (details in [examples/README.md](examples/README.md)):
 
 ```text
-yt-speaker-topic/
-├── SKILL.md          core frameworks, chapter index, topic index
-├── chapters/         one file per video (playlists) or per chapter marker
-├── glossary.md       terms with definitions, cited (ch N, H:MM:SS)
-├── patterns.md       techniques with when-to-use, how, and trade-offs
-└── cheatsheet.md     decision rules, thresholds, trade-off tables
+You: Why does the FOSDEM Git talk prefer rebase + fast-forward over merge commits?
+
+Agent loads: SKILL.example.md (713w) + chapters/ch03-linear-history-and-rebase.md (691w)
+             → ~1,895 tokens total instead of ~9,767 raw transcript tokens
+
+Agent answers:
+  Merging an outdated branch dumps all conflict fixes into one merge commit, which
+  breaks per-commit atomicity (28:51–29:45), and can create an untested combined tree
+  even when both source branches passed CI (29:45–30:24). Rebasing resolves conflicts
+  per small commit and tests the exact final state before fast-forwarding (31:04–31:47).
+  Source: https://video.fosdem.org/2026/janson/3VNNBK-efficient-git-for-high-stakes.av1.webm#t=1411s
 ```
-
-Browse a full generated example built from Vladislav Shpilevoy's CC BY 4.0 FOSDEM 2026 talk, *An Efficient Git Workflow For High-Stakes Projects* (44:55):
-
-- Entry file: [examples/yt-shpilevoy-atomic-git/SKILL.example.md](examples/yt-shpilevoy-atomic-git/SKILL.example.md)
-- Licensing and naming note: [examples/README.md](examples/README.md)
-
-Excerpt from `chapters/ch01-context-and-atomic-commits.md`:
-
-```markdown
-- **Commits as functions** (13:50–14:29): Treat every commit like a well-designed
-  function. Old codebase = input, diff = body, commit title and message = function
-  name and contract, new codebase = output. Keep it small, single-purpose, and
-  readable from its name.
-```
-
-Measured token footprint for that single 44:55 talk (using the same `words × 1.35` estimate as `scripts/fetch_transcript.py`):
-
-| Loaded context | Words | Est. tokens | vs raw transcript |
-|---|---:|---:|---:|
-| Full raw VTT transcript (411 cues) | 7,235 | ~9,767 | 1.0× |
-| `SKILL.example.md` + 1 average chapter | 1,312 | ~1,771 | **5.5× smaller** |
-| `SKILL.example.md` + smallest / largest chapter | 1,240–1,399 | ~1,674–1,888 | 5.2×–5.8× smaller |
-| All 8 generated files combined | 4,328 | ~5,842 | 1.7× smaller |
-
-Savings scale further on multi-lecture playlists because a question still loads `SKILL.md` plus one chapter instead of hours of raw transcripts.
 
 ## Beyond YouTube
 
-Both media scripts work directly on local files for internal engineering talks, recorded demos, and downloaded lectures without touching YouTube:
+Both media scripts accept local files directly for internal engineering talks, recorded demos, and downloaded lectures without touching YouTube:
 
 ```sh
 # Offline subtitle file (.vtt, .srt, or .json3) — no yt-dlp required
@@ -128,7 +142,7 @@ python3 scripts/fetch_transcript.py ./internal-talk.vtt --title "Internal Talk"
 python3 scripts/extract_frames.py ./internal-talk.mp4 --start 18:35 --end 18:45 --max-frames 4
 ```
 
-For local `.vtt` files, the parser strips only WebVTT/SRT cue tags and inline timestamps (preserving code like `std::vector<int>` and comparisons like `a < b && c > d`), handles rolling auto-caption overlap, and reads an optional `Language:` header.
+The VTT/SRT parser strips only cue markup tags and inline timestamps (preserving generics like `std::vector<int>` and comparisons like `a < b && c > d`), collapses rolling auto-caption overlap, splits cues across chapter boundaries on inline timestamps, and reads an optional WebVTT `Language:` header.
 
 ## Usage
 
@@ -144,19 +158,19 @@ Works with natural language in any supported agent, or via `/youtube-to-skill` w
 | "Turn this playlist into a skill called `my-slug`: `<playlist-url>`" | Each playlist video becomes one chapter. |
 | "Add this video to `yt-my-course`: `<url>`" | Appends new chapters and merges supporting files. |
 
-Full conversions show a token estimate and wait for confirmation before writing files.
+Full conversions always show a token estimate and wait for confirmation before writing files.
 
 ## How it works
 
-1. **Transcript (`scripts/fetch_transcript.py`)** accepts YouTube URLs, playlists, `--search "query"`, or local `.json3`/`.vtt`/`.srt` files. For YouTube URLs, it fetches captions via `yt-dlp` with `--sub-format json3/vtt/srt` (preferring manual tracks over auto-captions), enforces `http://`/`https://` checks and `--` option termination, uses a 120s per-command timeout, and supports `--cookies-from-browser <browser>`. Each source logs its status in `metadata.json`:
-   - `ok`: transcript parsed (includes `caption_language`, `caption_format`, and `manual`/`auto`/`local`)
+1. **Transcript (`scripts/fetch_transcript.py`)** resolves YouTube URLs, playlists, `--search "query"`, or local `.json3`/`.vtt`/`.srt` files. For YouTube URLs, it fetches captions via `yt-dlp` with `--sub-format json3/vtt/srt` (preferring manual tracks over auto-captions), validates `http://`/`https://` URLs with `--` option termination, applies a 120s per-command timeout, and accepts `--cookies-from-browser <browser>`. Each source logs one status in `metadata.json`:
+   - `ok`: transcript parsed (`caption_language`, `caption_format`, `manual`/`auto`/`local`)
    - `unavailable`: no matching caption track advertised
-   - `download_failed`: an advertised track could not be downloaded or parsed
+   - `download_failed`: advertised track could not be downloaded or parsed
    - `metadata_failed`: video is private, deleted, age-restricted, or unreadable
    - `parse_failed`: local subtitle file is missing, unreadable, or empty
-   One broken video in a playlist or multi-URL run does not abort the rest; the script exits non-zero only if zero transcripts succeed.
-2. **Optional visual pass (`scripts/extract_frames.py`)** captures scene-change keyframes (720p video-only by default for YouTube, untouched local path for files) via `ffmpeg`, verifies downloaded duration against `yt-dlp`, clears stale frames on `--workdir` reuse, and falls back to uniform sampling if scene detection clusters near frame 0. Ranged mode (`--start` / `--end`) fetches or seeks only the requested interval.
-3. **Generation and validation (`SKILL.md` + `scripts/validate_skill.py`)** generates chapter files under token budgets and probes long transcripts with `grep` and `sed` instead of reading them whole. `validate_skill.py` checks frontmatter rules, relative link containment, broken links, orphan chapters, timestamp citations, and token budgets.
+   One failed source never aborts the rest; the script exits non-zero only if zero transcripts succeed.
+2. **Optional visual pass (`scripts/extract_frames.py`)** captures scene-change keyframes via `ffmpeg` (720p video-only for YouTube, untouched local path for files), verifies downloaded duration against `yt-dlp`, clears stale frames on `--workdir` reuse, and falls back to uniform sampling if scene detection clusters near frame 0. Ranged mode (`--start` / `--end`) fetches or seeks only the requested interval.
+3. **Generation and validation (`SKILL.md` + `scripts/validate_skill.py`)** builds chapter files under token budgets and probes long transcripts with `grep` and `sed` instead of loading them whole. `validate_skill.py` checks frontmatter rules, path-escape safety, relative links, orphan chapters, timestamp citations, and token budgets.
 
 <details>
 <summary>Standalone CLI examples and flags</summary>
@@ -175,13 +189,35 @@ Flags: `--max-videos` (default `25`), `--scene` (default `0.30`), `--height` (de
 
 </details>
 
+<details>
+<summary>Repository structure</summary>
+
+```text
+youtube-to-skill/
+├── SKILL.md                  # Agent skill spec (Steps 0–10 + update mode)
+├── scripts/
+│   ├── fetch_transcript.py   # yt-dlp + offline .json3/.vtt/.srt parser
+│   ├── extract_frames.py     # ffmpeg scene-change & ranged keyframe extractor
+│   └── validate_skill.py     # Deterministic validator for generated skills
+├── examples/
+│   └── yt-shpilevoy-atomic-git/  # CC BY 4.0 FOSDEM 2026 sample (SKILL.example.md)
+├── docs/assets/overview.svg  # Pipeline diagram + measured token bars
+├── tests/                    # Offline unit tests + local media integration tests
+├── CHANGELOG.md
+├── CONTRIBUTING.md
+├── NOTICE
+└── LICENSE
+```
+
+</details>
+
 ## FAQ
 
 **Why not paste the transcript straight into chat?**
 Pasting works for one question. Once you revisit a talk or playlist across sessions, reloading raw speech repeats filler tokens every turn and drops timestamp links. A generated skill pays the structuring cost once.
 
 **Does it work without YouTube?**
-Yes. Pass local `.vtt`, `.srt`, or `.json3` subtitle files to `fetch_transcript.py` without `yt-dlp`, and local video files to `extract_frames.py` with only `ffmpeg`/`ffprobe`.
+Yes. Pass local `.vtt`, `.srt`, or `.json3` files to `fetch_transcript.py` without `yt-dlp`, and local video files to `extract_frames.py` with only `ffmpeg`/`ffprobe`.
 
 **How much does the visual slide pass cost?**
 Reading each extracted frame costs roughly 1.2K tokens, typically 30–60 frames for a full talk. It is opt-in and priced into the pre-flight estimate. For a single moment on screen, use ranged mode (`--start` / `--end`) instead of scanning the whole video.
@@ -191,7 +227,7 @@ Only when the source material's license allows redistribution (for example, CC B
 
 ## Limitations
 
-- **No captions, no transcript.** Videos without manual or auto captions are skipped. Whisper transcription is not bundled (tracked in [#1](https://github.com/EftikharAzim/youtube-to-skill/issues/1)).
+- **No captions, no transcript.** Videos without manual or auto captions are skipped unless you run the visual-only frame pass. Whisper fallback is tracked in [#1](https://github.com/EftikharAzim/youtube-to-skill/issues/1).
 - **Auto-captions garble technical terms.** Obvious errors are fixed from context and ambiguous ones are marked `(sp?)`. Check `metadata.json` for `manual` vs `auto`.
 - **Slide legibility varies.** Full-screen slides and screencasts read cleanly at 720p; small picture-in-picture insets may not.
 - **`yt-dlp` needs updates.** YouTube changes break older releases periodically.
