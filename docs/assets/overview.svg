@@ -1,63 +1,70 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 340" width="920" height="340" role="img" aria-label="youtube-to-skill pipeline and measured token savings">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 390" role="img" aria-label="youtube-to-skill pipeline and measured token savings">
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 1 L 8 5 L 0 9 z" fill="#64748b"/>
     </marker>
     <style>
-      .title { font: 700 13px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; letter-spacing: 0.04em; fill: #94a3b8; }
-      .heading { font: 600 15px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #f8fafc; }
-      .item { font: 500 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #cbd5e1; }
-      .sub { font: 400 12px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #94a3b8; }
-      .bar-label { font: 500 12.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #e2e8f0; }
-      .bar-val { font: 600 12.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #f8fafc; }
-      .bar-val-green { font: 600 12.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #4ade80; }
+      .label { font: 700 11.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; letter-spacing: 0.05em; fill: #94a3b8; }
+      .label-green { font: 700 11.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; letter-spacing: 0.05em; fill: #4ade80; }
+      .heading { font: 600 14.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #f8fafc; }
+      .item { font: 500 12.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #e2e8f0; }
+      .sub { font: 400 11.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #94a3b8; }
+      .bar-label { font: 500 12px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #cbd5e1; }
+      .bar-val { font: 600 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #e2e8f0; }
+      .bar-val-green { font: 600 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #4ade80; }
     </style>
   </defs>
 
-  <rect x="0" y="0" width="920" height="340" rx="14" fill="#0f172a"/>
-  <rect x="1" y="1" width="918" height="338" rx="13" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <rect x="0" y="0" width="980" height="390" rx="14" fill="#0f172a"/>
+  <rect x="1" y="1" width="978" height="388" rx="13" fill="none" stroke="#1e293b" stroke-width="2"/>
 
   <!-- Card 1: Inputs -->
-  <rect x="48" y="32" width="248" height="148" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1"/>
-  <text x="68" y="58" class="title">INPUTS</text>
-  <text x="68" y="88" class="item">YouTube URL / Playlist</text>
-  <text x="68" y="114" class="item">Local .vtt / .srt / .json3</text>
-  <text x="68" y="140" class="item">Local .mp4 / .mkv</text>
-  <text x="68" y="164" class="sub">Local files run offline without yt-dlp</text>
+  <rect x="38" y="30" width="276" height="156" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+  <text x="58" y="56" class="label">INPUTS</text>
+  <text x="58" y="88" class="item">YouTube URL / Playlist</text>
+  <text x="58" y="114" class="item">Local .vtt / .srt / .json3</text>
+  <text x="58" y="140" class="item">Local .mp4 / .mkv</text>
+  <text x="58" y="168" class="sub">Local files run offline without yt-dlp</text>
 
   <!-- Arrow 1 -->
-  <line x1="298" y1="106" x2="332" y2="106" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="316" y1="108" x2="348" y2="108" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
 
   <!-- Card 2: Pipeline -->
-  <rect x="336" y="32" width="248" height="148" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1"/>
-  <text x="356" y="58" class="title">STDLIB PIPELINE (PY 3.8+)</text>
-  <text x="356" y="88" class="item">fetch_transcript.py</text>
-  <text x="356" y="114" class="item">extract_frames.py (opt-in)</text>
-  <text x="356" y="140" class="item">validate_skill.py</text>
-  <text x="356" y="164" class="sub">Zero pip installs; yt-dlp + optional ffmpeg</text>
+  <rect x="352" y="30" width="276" height="156" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+  <text x="372" y="56" class="label">STDLIB PIPELINE · PY 3.8+</text>
+  <text x="372" y="88" class="item">fetch_transcript.py</text>
+  <text x="372" y="114" class="item">extract_frames.py (opt-in)</text>
+  <text x="372" y="140" class="item">validate_skill.py</text>
+  <text x="372" y="168" class="sub">Zero pip installs; yt-dlp + ffmpeg</text>
 
   <!-- Arrow 2 -->
-  <line x1="586" y1="106" x2="620" y2="106" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="630" y1="108" x2="662" y2="108" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
 
   <!-- Card 3: Output -->
-  <rect x="624" y="32" width="248" height="148" rx="10" fill="#1e293b" stroke="#22c55e" stroke-opacity="0.6" stroke-width="1.2"/>
-  <text x="644" y="58" class="title" fill="#4ade80">ON-DEMAND SKILL</text>
-  <text x="644" y="88" class="item">SKILL.md (index)</text>
-  <text x="644" y="114" class="item">chapters/ch01..N.md</text>
-  <text x="644" y="140" class="item">glossary / patterns / sheet</text>
-  <text x="644" y="164" class="sub">Timestamped citations on every claim</text>
+  <rect x="666" y="30" width="276" height="156" rx="10" fill="#1e293b" stroke="#22c55e" stroke-opacity="0.65" stroke-width="1.2"/>
+  <text x="686" y="56" class="label-green">ON-DEMAND SKILL</text>
+  <text x="686" y="88" class="item">SKILL.md (index)</text>
+  <text x="686" y="114" class="item">chapters/ch01..N.md</text>
+  <text x="686" y="140" class="item">glossary / patterns / sheet</text>
+  <text x="686" y="168" class="sub">Timestamps on every claim</text>
 
   <!-- Divider -->
-  <line x1="48" y1="204" x2="872" y2="204" stroke="#1e293b" stroke-width="1.5"/>
+  <line x1="38" y1="208" x2="942" y2="208" stroke="#1e293b" stroke-width="1.5"/>
 
-  <!-- Measured token comparison -->
-  <text x="48" y="230" class="heading">Measured context size per question (45-min FOSDEM 2026 talk)</text>
+  <!-- Measured context section -->
+  <text x="38" y="234" class="heading">Context loaded per question — single talk vs multi-video course</text>
 
-  <text x="48" y="256" class="bar-label">Raw VTT transcript (411 cues, 7,235 words)</text>
-  <rect x="48" y="264" width="640" height="18" rx="4" fill="#334155"/>
-  <text x="700" y="278" class="bar-val">~9,767 tokens</text>
+  <!-- Pair 1: Single talk (FOSDEM 2026) -->
+  <text x="38" y="259" class="bar-label">45-min FOSDEM 2026 talk (exact VTT) vs SKILL.md + 1 avg chapter</text>
+  <rect x="38" y="266" width="540" height="14" rx="4" fill="#334155"/>
+  <text x="590" y="277" class="bar-val">~9,767 tokens (raw VTT)</text>
+  <rect x="38" y="286" width="98" height="14" rx="4" fill="#22c55e"/>
+  <text x="148" y="297" class="bar-val-green">~1,771 tokens (5.5x smaller)</text>
 
-  <text x="48" y="302" class="bar-label">SKILL.example.md + 1 average chapter (1,312 words)</text>
-  <rect x="48" y="310" width="116" height="18" rx="4" fill="#22c55e"/>
-  <text x="176" y="324" class="bar-val-green">~1,771 tokens (5.5x smaller)</text>
+  <!-- Pair 2: 10-video course (~19h) -->
+  <text x="38" y="325" class="bar-label">10-video ML course (~19h, est. raw speech) vs SKILL.md + 1 avg chapter</text>
+  <rect x="38" y="332" width="540" height="14" rx="4" fill="#334155"/>
+  <text x="590" y="343" class="bar-val">~200K tokens (est. speech)</text>
+  <rect x="38" y="352" width="12" height="14" rx="4" fill="#22c55e"/>
+  <text x="62" y="363" class="bar-val-green">~3,732 tokens (~54x smaller)</text>
 </svg>
