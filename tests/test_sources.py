@@ -586,7 +586,8 @@ class TestCaptions(unittest.TestCase):
         def download_orig(cmd):
             code = cmd[cmd.index("--sub-langs") + 1]
             seen_orig.append(code)
-            out = Path(cmd[cmd.index("-o") + 1]).parent / f"many.{code}.json3"
+            raw_code = code.replace("\\", "")
+            out = Path(cmd[cmd.index("-o") + 1]).parent / f"many.{raw_code}.json3"
             out.write_text('{"events":[{"tStartMs":0,"segs":[{"utf8":"orig"}]}]}', encoding="utf-8")
             return subprocess.CompletedProcess(cmd, 0)
 
@@ -607,7 +608,8 @@ class TestCaptions(unittest.TestCase):
         def download_es(cmd):
             code = cmd[cmd.index("--sub-langs") + 1]
             seen_es.append(code)
-            out = Path(cmd[cmd.index("-o") + 1]).parent / f"esvid.{code}.json3"
+            raw_code = code.replace("\\", "")
+            out = Path(cmd[cmd.index("-o") + 1]).parent / f"esvid.{raw_code}.json3"
             out.write_text('{"events":[{"tStartMs":0,"segs":[{"utf8":"hola"}]}]}', encoding="utf-8")
             return subprocess.CompletedProcess(cmd, 0)
 
