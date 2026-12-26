@@ -2,6 +2,11 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with semantic versioning.
 
+## [Unreleased]
+
+### Added
+- Optional standalone installation with `pipx` or `uv`, exposing `yt-skill-fetch`, `yt-skill-frames`, and `yt-skill-validate`.
+
 ## [1.1.1] - 2026-12-23
 
 ### Fixed

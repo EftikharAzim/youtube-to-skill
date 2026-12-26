@@ -189,6 +189,30 @@ Flags: `--max-videos` (default `25`), `--scene` (default `0.30`), `--height` (de
 
 </details>
 
+### Optional: install the standalone commands
+
+From the repository root, choose either:
+
+```sh
+pipx install .
+# Or, with uv:
+uv tool install .
+```
+
+The same scripts are then available on your PATH:
+
+```sh
+yt-skill-fetch --help
+yt-skill-frames --help
+yt-skill-validate --help
+```
+
+The package supports Python 3.8+ and adds no Python runtime dependencies. It
+does not install the agent skill or the external tools: YouTube inputs still
+need `yt-dlp`, and frame extraction needs `ffmpeg` and `ffprobe`. You can still
+run `python3 scripts/<script>.py` directly from the checkout without installing
+the package.
+
 <details>
 <summary>Repository structure</summary>
 
