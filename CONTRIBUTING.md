@@ -31,7 +31,5 @@ python3 scripts/validate_skill.py examples/yt-shpilevoy-atomic-git --entry SKILL
 
 ## Helpful areas to contribute
 
-- Opt-in local Whisper fallback for videos without captions (default install stays zero-dependency).
-- Extracting chapter markers from video descriptions when `yt-dlp` chapter metadata is empty.
-- Optional `pyproject.toml` CLI entry points for standalone script usage.
-- End-to-end conversion reports on Windows (Git Bash / PowerShell) and Linux.
+- One visual-pass CC BY 4.0 example skill (with transcribed slide code and 1–2 saved diagram frames under `assets/`).
+- End-to-end conversion reports on Windows (Git Bash / PowerShell) and Linux (#4).

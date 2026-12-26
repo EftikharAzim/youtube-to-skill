@@ -171,6 +171,34 @@ class TestValidateSkill(unittest.TestCase):
             self.assertFalse(report["ok"])
             self.assertTrue(any("could not read as UTF-8" in e and "bad.md" in e for e in report["errors"]))
 
+    def test_invalid_watch_url_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            skill = make_valid_kb(Path(td))
+            ch = skill / "chapters" / "ch01-intro.md"
+            ch.write_text("# Chapter 1\n\n**Watch**: not-a-url\n\nPoint (0:10).\n", encoding="utf-8")
+            report = vs.validate_skill(skill)
+            self.assertFalse(report["ok"])
+            self.assertTrue(any("invalid '**Watch**:' URL" in e for e in report["errors"]))
+
+    def test_unreferenced_asset_warns_and_referenced_asset_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            skill = make_valid_kb(Path(td))
+            assets = skill / "assets"
+            assets.mkdir()
+            (assets / "diagram.png").write_bytes(b"png")
+            report = vs.validate_skill(skill)
+            self.assertTrue(report["ok"])
+            self.assertTrue(any("unreferenced asset image: assets/diagram.png" in w for w in report["warnings"]))
+
+            ch = skill / "chapters" / "ch01-intro.md"
+            ch.write_text(
+                ch.read_text(encoding="utf-8") + "\n![diagram](../assets/diagram.png)\n",
+                encoding="utf-8",
+            )
+            report2 = vs.validate_skill(skill)
+            self.assertEqual(report2["errors"], [])
+            self.assertEqual(report2["warnings"], [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

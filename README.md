@@ -146,7 +146,7 @@ The VTT/SRT parser strips only cue markup tags and inline timestamps (preserving
 
 ## Usage
 
-Works with natural language in any supported agent, or via `/youtube-to-skill` where slash commands are enabled.
+Works with natural language in any supported agent, via `$youtube-to-skill` in Codex, or via `/youtube-to-skill` in Claude Code.
 
 | You ask | What happens |
 |---|---|
@@ -162,21 +162,25 @@ Full conversions always show a token estimate and wait for confirmation before w
 
 ## How it works
 
-1. **Transcript (`scripts/fetch_transcript.py`)** resolves YouTube URLs, playlists, `--search "query"`, or local `.json3`/`.vtt`/`.srt` files. For YouTube URLs, it fetches captions via `yt-dlp` with `--sub-format json3/vtt/srt` (preferring manual tracks over auto-captions), validates `http://`/`https://` URLs with `--` option termination, applies a 120s per-command timeout, and accepts `--cookies-from-browser <browser>`. Each source logs one status in `metadata.json`:
-   - `ok`: transcript parsed (`caption_language`, `caption_format`, `manual`/`auto`/`local`)
+1. **Transcript (`scripts/fetch_transcript.py`)** resolves YouTube or other `yt-dlp` URLs, playlists, `--search "query"`, or local `.json3`/`.vtt`/`.srt` files. For URLs, `--lang` accepts comma-separated preferences (`en,es`) or `auto`, prefers manual tracks over auto-captions with `--sub-format json3/vtt/srt`, extracts chapter blocks from video descriptions when `yt-dlp` metadata is empty, supports `--min-duration` (skip Shorts), `--resume` (with `--workdir` caching), opt-in `--whisper` / `--whisper-model` fallback, `http://`/`https://` + `--` option checks, a 120s timeout, and `--cookies-from-browser <browser>`. Each source logs one status in `metadata.json`:
+   - `ok`: transcript parsed (`caption_language`, `caption_format`, `manual`/`auto`/`local`/`whisper`)
    - `unavailable`: no matching caption track advertised
    - `download_failed`: advertised track could not be downloaded or parsed
    - `metadata_failed`: video is private, deleted, age-restricted, or unreadable
    - `parse_failed`: local subtitle file is missing, unreadable, or empty
+   - `skipped_short`: video duration fell below `--min-duration`
+   - `whisper_failed`: opt-in `--whisper` backend missing or failed
    One failed source never aborts the rest; the script exits non-zero only if zero transcripts succeed.
-2. **Optional visual pass (`scripts/extract_frames.py`)** captures scene-change keyframes via `ffmpeg` (720p video-only for YouTube, untouched local path for files), verifies downloaded duration against `yt-dlp`, clears stale frames on `--workdir` reuse, and falls back to uniform sampling if scene detection clusters near frame 0. Ranged mode (`--start` / `--end`) fetches or seeks only the requested interval.
-3. **Generation and validation (`SKILL.md` + `scripts/validate_skill.py`)** builds chapter files under token budgets and probes long transcripts with `grep` and `sed` instead of loading them whole. `validate_skill.py` checks frontmatter rules, path-escape safety, relative links, orphan chapters, timestamp citations, and token budgets.
+2. **Optional visual pass (`scripts/extract_frames.py`)** captures scene-change keyframes via `ffmpeg` (720p video-only for remote URLs, untouched local path for files), emits YouTube `&t=Ns` links for YouTube and `#t=Ns` media-fragment links for other sites, verifies downloaded duration against `yt-dlp`, clears stale frames on `--workdir` reuse, and falls back to uniform sampling if scene detection clusters near frame 0. Ranged mode (`--start` / `--end`) fetches or seeks only the requested interval. Dense diagram frames (2–5 max) can be copied to `assets/` and embedded in chapters.
+3. **Generation and validation (`SKILL.md` + `scripts/validate_skill.py`)** builds chapter files under token budgets, lists skipped playlist items under `Scope & Limits`, and probes long transcripts with `grep` and `sed`. `validate_skill.py` checks frontmatter rules, path-escape safety, relative links, orphan chapters, timestamp citations, `**Watch**:` URLs, unreferenced `assets/` images, and token budgets.
 
 <details>
 <summary>Standalone CLI examples and flags</summary>
 
 ```sh
-python3 scripts/fetch_transcript.py "https://youtube.com/watch?v=..." --lang en
+python3 scripts/fetch_transcript.py "https://youtube.com/watch?v=..." --lang en,es
+python3 scripts/fetch_transcript.py "https://youtube.com/playlist?list=..." --lang auto --min-duration 60 --workdir ./run --resume
+python3 scripts/fetch_transcript.py "https://youtube.com/watch?v=..." --whisper --whisper-model base
 python3 scripts/fetch_transcript.py ./internal-talk.vtt --title "Internal Talk"
 python3 scripts/fetch_transcript.py "https://youtube.com/watch?v=..." --cookies-from-browser chrome
 python3 scripts/fetch_transcript.py --search "raft consensus" --max-results 8
@@ -185,7 +189,7 @@ python3 scripts/extract_frames.py ./internal-talk.mp4 --start 18:35 --end 18:45 
 python3 scripts/validate_skill.py ~/.agents/skills/yt-my-course --strict
 ```
 
-Flags: `--max-videos` (default `25`), `--scene` (default `0.30`), `--height` (default `720`), `--workdir`, `--keep-video`, `--entry`, and `--json`.
+Flags: `--max-videos` (default `25`), `--min-duration`, `--resume`, `--whisper`, `--whisper-model`, `--scene` (default `0.30`), `--height` (default `720`), `--workdir`, `--keep-video`, `--entry`, and `--json`.
 
 </details>
 
@@ -251,7 +255,7 @@ Only when the source material's license allows redistribution (for example, CC B
 
 ## Limitations
 
-- **No captions, no transcript.** Videos without manual or auto captions are skipped unless you run the visual-only frame pass. Whisper fallback is tracked in [#1](https://github.com/EftikharAzim/youtube-to-skill/issues/1).
+- **No captions by default.** Captionless videos are skipped unless you pass opt-in `--whisper` (requires an external `whisper`, `whisper-cli`, or `faster-whisper` install) or run the visual-only frame pass.
 - **Auto-captions garble technical terms.** Obvious errors are fixed from context and ambiguous ones are marked `(sp?)`. Check `metadata.json` for `manual` vs `auto`.
 - **Slide legibility varies.** Full-screen slides and screencasts read cleanly at 720p; small picture-in-picture insets may not.
 - **`yt-dlp` needs updates.** YouTube changes break older releases periodically.

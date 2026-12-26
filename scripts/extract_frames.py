@@ -29,12 +29,30 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 PROBE_TIMEOUT_S = 60
 DOWNLOAD_TIMEOUT_S = 600
 FFMPEG_TIMEOUT_S = 600
 HTTP_URL_RE = re.compile(r"^https?://", re.I)
+YOUTUBE_HOSTS = {
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "youtu.be",
+    "music.youtube.com",
+}
+
+
+def build_frame_url(source_url: str, vid_id: str, t_seconds: float, is_local: bool) -> str | None:
+    if is_local:
+        return None
+    host = (urlparse(source_url).hostname or "").lower()
+    if host in YOUTUBE_HOSTS:
+        query = urlencode({"v": vid_id, "t": f"{int(t_seconds)}s"})
+        return f"https://www.youtube.com/watch?{query}"
+    base = source_url.split("#", 1)[0]
+    return f"{base}#t={int(t_seconds)}s"
 
 
 def die(msg: str, code: int = 1):
@@ -337,11 +355,7 @@ def main():
     index = []
     for path, relative in frames:
         t = start + relative
-        if is_local:
-            url = None
-        else:
-            query = urlencode({"v": vid_id, "t": f"{int(t)}s"})
-            url = f"https://www.youtube.com/watch?{query}"
+        url = build_frame_url(args.url, vid_id, t, is_local)
         index.append({"file": str(path), "t_seconds": t, "ts": fmt_ts(t), "url": url})
     (frames_dir / "frames.json").write_text(json.dumps(index, indent=2), encoding="utf-8")
 

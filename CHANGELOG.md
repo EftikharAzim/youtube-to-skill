@@ -2,10 +2,22 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with semantic versioning.
 
-## [Unreleased]
+## [1.2.0] - 2026-12-26
 
 ### Added
-- Optional standalone installation with `pipx` or `uv`, exposing `yt-skill-fetch`, `yt-skill-frames`, and `yt-skill-validate`.
+- Optional standalone installation with `pipx` or `uv`, exposing `yt-skill-fetch`, `yt-skill-frames`, and `yt-skill-validate` (#6, closes #3).
+- Description timestamp chapter extraction when `yt-dlp` chapter metadata is empty (closes #2): handles `(00:00)`, `[01:20]`, and `00:00:` wrappers, requires two-digit seconds/minutes, and extracts contiguous blocks so stray footer times do not discard valid chapters.
+- Multi-language caption fallback (`--lang en,es`) and original-language matching (`--lang auto`) in `fetch_transcript.py`.
+- Resumable playlist fetches (`--resume` with `--workdir`) via atomic per-source caching in `<workdir>/cache/`.
+- Short-clip filtering (`--min-duration N`) recording `skipped_short` in `metadata.json`.
+- Opt-in local Whisper fallback (`--whisper`, `--whisper-model`) for captionless videos supporting `whisper`, `whisper-cli`, or `faster-whisper` without adding default dependencies (closes #1).
+- Non-YouTube `yt-dlp` URL support in `extract_frames.py` emitting W3C `#t=Ns` links instead of hardcoding `youtube.com`.
+- `validate_skill.py` checks for valid `http(s)` `**Watch**:` URLs and unreferenced images under `assets/`.
+- CI checks installing `pyproject.toml` (`pip install --no-deps .`) and running `--help` on all three entry points across Linux, macOS, and Windows.
+
+### Changed
+- `SKILL.md` documents multi-language/resume/min-duration/Whisper options, keeping 2–5 dense diagram frames in `assets/`, and listing skipped playlist items under `Scope & Limits`.
+- `README.md` documents Codex `$youtube-to-skill`, `v1.2.0` flags, and standalone CLI verification.
 
 ## [1.1.1] - 2026-12-23
 

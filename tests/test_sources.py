@@ -18,6 +18,43 @@ from unittest.mock import patch
 from test_parse import ROOT, ef, ft
 
 
+class TestDescriptionChapters(unittest.TestCase):
+    def test_parses_common_chapter_formats(self):
+        desc = "\n".join([
+            "Intro paragraph",
+            "",
+            "00:00 Intro",
+            "(00:05) Setup",
+            "[01:20] - Demo",
+            "12:34: Architecture",
+            "1:02:03 Deep dive",
+            "",
+            "Follow me on GitHub",
+            "Meeting at 02:00 UTC",
+        ])
+        chapters = ft.chapters_from_description(desc)
+        self.assertEqual(
+            chapters,
+            [
+                {"start_time": 0, "title": "Intro"},
+                {"start_time": 5, "title": "Setup"},
+                {"start_time": 80, "title": "Demo"},
+                {"start_time": 754, "title": "Architecture"},
+                {"start_time": 3723, "title": "Deep dive"},
+            ],
+        )
+
+    def test_rejects_bad_seconds_single_entry_and_out_of_order(self):
+        self.assertEqual(ft.chapters_from_description("1:2 foo\n2:3 bar"), [])
+        self.assertEqual(ft.chapters_from_description("00:00 Only"), [])
+        self.assertEqual(ft.chapters_from_description("01:00 Later\n00:30 Earlier"), [])
+
+    def test_prefers_existing_chapters(self):
+        existing = [{"start_time": 0, "title": "Official"}]
+        info = {"chapters": existing, "description": "00:00 Intro\n01:00 Next"}
+        self.assertEqual(ft.resolve_chapters(info), existing)
+
+
 class TestCaptions(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -369,6 +406,137 @@ class TestCaptions(unittest.TestCase):
         self.assertEqual(proc.returncode, 124)
         self.assertIn("timed out", proc.stderr)
 
+    def test_multilang_fallback_and_auto(self):
+        def download(cmd):
+            lang_code = cmd[cmd.index("--sub-langs") + 1]
+            if lang_code == "bn":
+                out = Path(cmd[cmd.index("-o") + 1]).parent / "sample.bn.json3"
+                out.write_text('{"events":[{"tStartMs":0,"segs":[{"utf8":"bn fallback"}]}]}')
+                return subprocess.CompletedProcess(cmd, 0)
+            return subprocess.CompletedProcess(cmd, 1)
+
+        self.convert("fr,bn", download)
+        src = self.source()
+        self.assertEqual((src["caption_status"], src["caption_language"]), ("ok", "bn"))
+        self.assertIn("bn fallback", (self.work / "full_text.txt").read_text())
+
+        self.info["subtitles"] = {"es": [], "en-US": []}
+        self.info["automatic_captions"] = {"es-orig": []}
+        self.info["language"] = "es"
+
+        def download_auto(cmd):
+            lang_code = cmd[cmd.index("--sub-langs") + 1]
+            self.assertEqual(lang_code, "es")
+            out = Path(cmd[cmd.index("-o") + 1]).parent / "sample.es.json3"
+            out.write_text('{"events":[{"tStartMs":0,"segs":[{"utf8":"hola"}]}]}')
+            return subprocess.CompletedProcess(cmd, 0)
+
+        self.convert("auto", download_auto)
+        self.assertEqual(self.source()["caption_language"], "es")
+
+    def test_min_duration_skips_short_videos(self):
+        short_info = dict(self.info, id="short1", title="Short Clip", duration=45)
+        argv = ["fetch_transcript.py", "https://example.test/short", "--min-duration", "60",
+                "--workdir", str(self.work)]
+        with patch.object(sys, "argv", argv), \
+                patch.object(ft.shutil, "which", return_value="yt-dlp"), \
+                patch.object(ft, "list_videos", return_value=["https://example.test/short"]), \
+                patch.object(ft, "get_info", return_value=short_info), \
+                patch.object(ft, "download_captions", side_effect=AssertionError("should skip")), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                ft.main()
+        src = self.source()
+        self.assertEqual(src["caption_status"], "skipped_short")
+        self.assertIn("45s", src["caption_error"])
+
+    def test_resume_reuses_cached_videos_and_retries_failures(self):
+        url1 = "https://example.test/one"
+        url2 = "https://example.test/two"
+        info1 = dict(self.info, id="one", title="First", subtitles={"en": []}, automatic_captions={})
+        info2 = dict(self.info, id="two", title="Second", subtitles={"en": []}, automatic_captions={})
+
+        def download(cmd):
+            out = Path(cmd[cmd.index("-o") + 1]).parent / "track.en.json3"
+            if url1 in cmd:
+                out.write_text('{"events":[{"tStartMs":0,"segs":[{"utf8":"first body"}]}]}')
+            else:
+                out.write_text('{"events":[{"tStartMs":0,"segs":[{"utf8":"second body"}]}]}')
+            return subprocess.CompletedProcess(cmd, 0)
+
+        def info_run1(url):
+            if url == url2:
+                raise ft.MetadataFetchError("temporary 429")
+            return info1
+
+        argv = ["fetch_transcript.py", url1, url2, "--lang", "en", "--workdir", str(self.work)]
+        with patch.object(sys, "argv", argv), \
+                patch.object(ft.shutil, "which", return_value="yt-dlp"), \
+                patch.object(ft, "list_videos", side_effect=lambda u, m: [u]), \
+                patch.object(ft, "get_info", side_effect=info_run1), \
+                patch.object(ft, "run", side_effect=download), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ft.main()
+
+        calls_run2 = []
+
+        def info_run2(url):
+            calls_run2.append(url)
+            return info2
+
+        argv2 = argv + ["--resume"]
+        with patch.object(sys, "argv", argv2), \
+                patch.object(ft.shutil, "which", return_value="yt-dlp"), \
+                patch.object(ft, "list_videos", side_effect=lambda u, m: [u]), \
+                patch.object(ft, "get_info", side_effect=info_run2), \
+                patch.object(ft, "run", side_effect=download), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ft.main()
+
+        self.assertEqual(calls_run2, [url2])
+        text = (self.work / "full_text.txt").read_text()
+        self.assertIn("first body", text)
+        self.assertIn("second body", text)
+
+    def test_whisper_opt_in_and_missing_backend(self):
+        no_caps = {"id": "nocaps", "title": "Silent", "subtitles": {}, "automatic_captions": {}}
+        fake_track = ft.CaptionTrack([(0.0, "whispered line")], "whisper", "en", "vtt")
+        argv = ["fetch_transcript.py", "https://example.test/nocaps", "--whisper",
+                "--workdir", str(self.work)]
+        with patch.object(sys, "argv", argv), \
+                patch.object(ft.shutil, "which", return_value="yt-dlp"), \
+                patch.object(ft, "list_videos", return_value=["https://example.test/nocaps"]), \
+                patch.object(ft, "get_info", return_value=no_caps), \
+                patch.object(ft, "transcribe_with_whisper", return_value=fake_track), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ft.main()
+        src = self.source()
+        self.assertEqual((src["caption_status"], src["captions"], src["whisper_model"]),
+                         ("ok", "whisper", "base"))
+        self.assertIn("whispered line", (self.work / "full_text.txt").read_text())
+
+        with patch.object(sys, "argv", argv), \
+                patch.object(ft.shutil, "which", return_value="yt-dlp"), \
+                patch.object(ft, "list_videos", return_value=["https://example.test/nocaps"]), \
+                patch.object(ft, "get_info", return_value=no_caps), \
+                patch.object(ft, "find_whisper_backend", return_value=None), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                ft.main()
+        self.assertEqual(self.source()["caption_status"], "whisper_failed")
+        self.assertIn("no local Whisper backend", self.source()["caption_error"])
+
+    def test_invalid_whisper_model_rejected(self):
+        argv = ["fetch_transcript.py", "https://example.test/v", "--whisper-model", "--exec=id"]
+        with patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                ft.main()
+
 
 class TestFrameRange(unittest.TestCase):
     def test_timestamp_formats(self):
@@ -377,6 +545,25 @@ class TestFrameRange(unittest.TestCase):
         for bad in ("-1", "1:60", "nan"):
             with self.assertRaises(argparse.ArgumentTypeError):
                 ef.timestamp(bad)
+
+    def test_build_frame_url(self):
+        self.assertEqual(
+            ef.build_frame_url("https://www.youtube.com/watch?v=abc", "abc", 65.9, False),
+            "https://www.youtube.com/watch?v=abc&t=65s",
+        )
+        self.assertEqual(
+            ef.build_frame_url("https://youtu.be/abc", "abc", 10, False),
+            "https://www.youtube.com/watch?v=abc&t=10s",
+        )
+        self.assertEqual(
+            ef.build_frame_url("https://video.fosdem.org/2026/talk.av1.webm", "talk", 125.2, False),
+            "https://video.fosdem.org/2026/talk.av1.webm#t=125s",
+        )
+        self.assertEqual(
+            ef.build_frame_url("https://vimeo.com/123456#t=5s", "123456", 42, False),
+            "https://vimeo.com/123456#t=42s",
+        )
+        self.assertIsNone(ef.build_frame_url("./local.mp4", "local", 5, True))
 
     def test_extract_frames_rejects_flag_and_missing_local_file(self):
         flag_proc = subprocess.run(
@@ -427,7 +614,7 @@ class TestFrameRange(unittest.TestCase):
                                                "-vf", "scale=1:1", "-pix_fmt", "rgb24",
                                                "-f", "rawvideo", "-"], timeout=10)
                 self.assertGreater(rgb[expected_channel], 200)
-                self.assertTrue(frame["url"].endswith(f"&t={int(frame['t_seconds'])}s"))
+                self.assertEqual(frame["url"], f"{url}#t={int(frame['t_seconds'])}s")
 
     @unittest.skipUnless(all(shutil.which(x) for x in ("ffmpeg", "ffprobe")),
                          "ffmpeg and ffprobe required for local video test")

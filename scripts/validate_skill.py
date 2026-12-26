@@ -26,6 +26,9 @@ REQUIRED_KB_HEADINGS = (
     "scope & limits",
 )
 SUPPORTING_FILES = ("glossary.md", "patterns.md", "cheatsheet.md")
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
+WATCH_LINE_RE = re.compile(r"\*\*Watch\*\*:\s*(.*)")
+HTTP_URL_RE = re.compile(r"^https?://\S+", re.I)
 ENTRY_TOKEN_WARN = 4500
 CHAPTER_TOKEN_WARN = 3500
 DESC_MAX_CHARS = 1024
@@ -165,6 +168,7 @@ def validate_skill(skill_dir: Path, entry_name: str = "SKILL.md") -> dict:
 
     # Check relative Markdown links across all Markdown files under skill_dir.
     entry_linked_files: set[str] = set()
+    all_linked_files: set[str] = set()
     for md_file in _iter_md_files(root):
         rel = md_file.relative_to(root).as_posix()
         try:
@@ -191,8 +195,10 @@ def validate_skill(skill_dir: Path, entry_name: str = "SKILL.md") -> dict:
                 continue
             if not resolved.exists():
                 errors.append(f"{rel}: broken relative link '{target}'")
-            elif md_file == entry_path:
-                entry_linked_files.add(rel_target)
+            else:
+                all_linked_files.add(rel_target)
+                if md_file == entry_path:
+                    entry_linked_files.add(rel_target)
 
     # Extra structural checks for generated knowledge-base skills with chapters/.
     chapters_dir = root / "chapters"
@@ -218,8 +224,13 @@ def validate_skill(skill_dir: Path, entry_name: str = "SKILL.md") -> dict:
             ch_prose = strip_code_spans(ch_text)
             if not TIMESTAMP_RE.search(ch_prose):
                 errors.append(f"{ch_rel}: missing timestamp citation (M:SS or H:MM:SS)")
-            if "**Watch**:" not in ch_text:
+            watch_match = WATCH_LINE_RE.search(ch_prose)
+            if not watch_match:
                 warnings.append(f"{ch_rel}: missing '**Watch**:' source link")
+            else:
+                watch_val = watch_match.group(1).strip()
+                if not HTTP_URL_RE.match(watch_val):
+                    errors.append(f"{ch_rel}: invalid '**Watch**:' URL '{watch_val}'")
             ch_tokens = int(len(ch_text.split()) * 1.35)
             if ch_tokens > CHAPTER_TOKEN_WARN:
                 warnings.append(f"{ch_rel}: estimated size {ch_tokens} tokens exceeds {CHAPTER_TOKEN_WARN}")
@@ -227,6 +238,14 @@ def validate_skill(skill_dir: Path, entry_name: str = "SKILL.md") -> dict:
         for supp in SUPPORTING_FILES:
             if not (root / supp).is_file():
                 warnings.append(f"missing recommended supporting file: {supp}")
+
+    assets_dir = root / "assets"
+    if assets_dir.is_dir():
+        for asset in sorted(assets_dir.rglob("*")):
+            if asset.is_file() and asset.suffix.lower() in IMAGE_SUFFIXES:
+                asset_rel = asset.relative_to(root).as_posix()
+                if asset_rel not in all_linked_files:
+                    warnings.append(f"unreferenced asset image: {asset_rel}")
 
     return {
         "ok": not errors,

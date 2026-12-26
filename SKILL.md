@@ -80,7 +80,7 @@ printf '%s\n' "$YT_SKILL_WORKDIR"
 python3 scripts/fetch_transcript.py <INPUT_URLS_OR_FILES> --lang <LANG> --workdir "$YT_SKILL_WORKDIR"
 ```
 
-Local `.vtt`, `.srt`, and `.json3` subtitle files work offline without `yt-dlp`. For YouTube URLs, `fetch_transcript.py` prefers `json3` and falls back to `vtt`/`srt`, and accepts `--cookies-from-browser <browser>` when rate-limited or sign-in gated.
+Local `.vtt`, `.srt`, and `.json3` files work offline without `yt-dlp`. For URLs, `--lang` accepts comma-separated preferences (`en,es`) or `auto`; `fetch_transcript.py` falls back from `json3` to `vtt`/`srt`, parses description chapters when metadata is empty, and supports `--cookies-from-browser`, `--min-duration`, `--resume` (with `--workdir`), and opt-in `--whisper` / `--whisper-model` for captionless videos.
 
 Keep the returned absolute directory for this run and pass it to every step. If tool
 calls do not share shell variables, use that exact path explicitly. Never reuse another
@@ -90,7 +90,7 @@ Produces in the workdir:
 - `full_text.txt` — all transcripts, per-video headers, `## CHAPTER:` markers from YouTube chapter data, `[H:MM:SS]` paragraph timestamps.
 - `metadata.json` — per-video title/channel/duration/chapters/caption-kind (manual/auto/local)/format/word counts + totals.
 
-Read `metadata.json`. Report the actual `caption_language` and flag auto-captions when interpreting technical terms. For skipped sources, distinguish `unavailable` (no matching track), `download_failed` (a matching track could not be retrieved or read), `metadata_failed` (video is private, deleted, age-restricted, or unreadable), and `parse_failed` (local subtitle file could not be read or was empty). Use the cue timestamp beside the words supporting a claim. If the available cues and frames do not answer the question, say which part remains unknown.
+Read `metadata.json`. Report `caption_language` and flag auto/whisper transcripts. For skipped sources, note `unavailable`, `download_failed`, `metadata_failed`, `parse_failed`, `skipped_short`, or `whisper_failed`. Use the cue timestamp beside supporting words and flag anything still unknown.
 
 ## Step 2.5 — Pre-flight cost estimate
 
@@ -131,7 +131,7 @@ If yes, per video:
 ```bash
 python3 scripts/extract_frames.py "<url-or-local-video>" --workdir "$YT_SKILL_WORKDIR" --max-frames 60
 ```
-Requires ffmpeg (`--check` prints install hints). Local video paths skip `yt-dlp` and are never deleted. Produces `frames_<id>/f*.jpg` + `frames.json` (`[{file, t_seconds, ts, url}]`).
+Requires ffmpeg (`--check` prints install hints). Local paths skip `yt-dlp` and are never deleted; non-YouTube URLs emit `#t=Ns` links. Copy 2–5 dense diagram frames (never speaker faces) to `$SKILLS_HOME/<skill_name>/assets/` and reference them from chapters. Produces `frames_<id>/f*.jpg` + `frames.json`.
 
 **Run this as a plain blocking foreground call — never background it or poll for it.** A ~60–90min lecture download can take several minutes; that is normal, not stuck. Use a generous Bash timeout (≥480000ms). Agents that try to background/Monitor this call and check back later have been observed to give up and report "waiting for extraction" as their final answer without ever reading the frames — the extraction silently never gets used. If you're driving this yourself (not delegating to a subagent), the same rule applies to you.
 
@@ -296,7 +296,7 @@ description: "Knowledge base from \"<Talk/Course Title>\" by <Speaker> (<Channel
 - [glossary.md](glossary.md) | [patterns.md](patterns.md) | [cheatsheet.md](cheatsheet.md)
 
 ## Scope & Limits
-Built from <manual|auto> captions<, + visual pass (<N> frames transcribed) | ; visual content (slides, live code) not captured>. Covers this material only.
+Built from <manual|auto|whisper> captions<, + visual pass (<N> frames transcribed) | ; visual content (slides, live code) not captured>. List any skipped playlist items (URL + status). Covers this material only.
 ```
 
 ## Step 10 — Validate, cleanup, and report

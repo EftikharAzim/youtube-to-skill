@@ -36,6 +36,10 @@ jobs:
       - run: python scripts/validate_skill.py . --strict
       - run: python scripts/validate_skill.py examples/yt-shpilevoy-atomic-git --entry SKILL.example.md --strict
       - run: python -m unittest discover -s tests -v
+      - run: pip install --no-deps .
+      - run: yt-skill-fetch --help
+      - run: yt-skill-frames --help
+      - run: yt-skill-validate --help
 
   # Scripts themselves claim Python 3.8+ (yt-dlp/ffmpeg are external binaries,
   # so only the offline validator and parser tests run here).

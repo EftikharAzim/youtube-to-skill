@@ -25,7 +25,9 @@ Usage:
 """
 
 import argparse
+import hashlib
 import html
+import importlib.util
 import json
 import re
 import shutil
@@ -39,8 +41,17 @@ from typing import NamedTuple
 PARA_GAP_S = 4.0      # start a new paragraph after a silence gap this long
 PARA_MAX_S = 45.0     # or when the running paragraph exceeds this duration
 CMD_TIMEOUT_S = 120   # per-command timeout for yt-dlp calls
+WHISPER_TIMEOUT_S = 600
 SUBTITLE_SUFFIXES = (".json3", ".vtt", ".srt")
 HTTP_URL_RE = re.compile(r"^https?://", re.I)
+WHISPER_MODEL_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+DESC_CHAPTER_RE = re.compile(
+    r"^\s*(?:[-*•]\s*)?"
+    r"(?:\[(\d{1,2}:[0-5]\d:[0-5]\d|\d{1,3}:[0-5]\d)\]"
+    r"|\((\d{1,2}:[0-5]\d:[0-5]\d|\d{1,3}:[0-5]\d)\)"
+    r"|(\d{1,2}:[0-5]\d:[0-5]\d|\d{1,3}:[0-5]\d))"
+    r"(?:\s*[:|\-–—]\s*|\s+)(.+?)\s*$"
+)
 CAPTION_TAG_RE = re.compile(
     r"</?(?:c(?:\.[^>\s]+)?|v(?:\s+[^>]*)?|i|b|u|lang(?:\s+[^>]*)?|ruby|rt|font(?:\s+[^>]*)?)>"
     r"|<\d+:\d+(?::\d+)?\.\d+>",
@@ -72,6 +83,17 @@ def run(cmd: list, timeout: int = CMD_TIMEOUT_S) -> subprocess.CompletedProcess:
         )
 
 
+def find_whisper_backend():
+    """Return an installed local Whisper backend name, or None."""
+    if shutil.which("whisper"):
+        return "whisper"
+    if shutil.which("whisper-cli"):
+        return "whisper-cli"
+    if importlib.util.find_spec("faster_whisper") is not None:
+        return "faster_whisper"
+    return None
+
+
 def check_env():
     ytdlp = shutil.which("yt-dlp")
     if not ytdlp:
@@ -79,6 +101,11 @@ def check_env():
         sys.exit(1)
     ver = run(["yt-dlp", "--version"]).stdout.strip()
     print(f"yt-dlp : OK ({ver}) at {ytdlp}")
+    whisper = find_whisper_backend()
+    if whisper:
+        print(f"whisper: OK ({whisper})")
+    else:
+        print("whisper: not installed (optional; only needed for --whisper)")
     print("network: not tested — first real fetch will tell")
 
 
@@ -181,55 +208,254 @@ class CaptionDownloadError(Exception):
     pass
 
 
+def chapters_from_description(description) -> list:
+    """Extract a valid contiguous chapter block from a video description."""
+    blocks = []
+    current = []
+    current_valid = True
+
+    def flush():
+        nonlocal current, current_valid
+        if current_valid and len(current) >= 2:
+            blocks.append(current)
+        current = []
+        current_valid = True
+
+    for line in (description or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        m = DESC_CHAPTER_RE.match(line)
+        if not m:
+            flush()
+            continue
+        ts_str = m.group(1) or m.group(2) or m.group(3)
+        title = m.group(4).strip()
+        if not title:
+            flush()
+            continue
+        parts = [int(p) for p in ts_str.split(":")]
+        start = (parts[0] * 3600 + parts[1] * 60 + parts[2]
+                 if len(parts) == 3 else parts[0] * 60 + parts[1])
+        if current and start <= current[-1]["start_time"]:
+            current_valid = False
+        current.append({"start_time": start, "title": title})
+    flush()
+
+    if not blocks:
+        return []
+    for block in blocks:
+        if block[0]["start_time"] == 0:
+            return block
+    return blocks[0]
+
+
+def resolve_chapters(info: dict) -> list:
+    """Prefer yt-dlp chapter metadata; fall back to description timestamps."""
+    return info.get("chapters") or chapters_from_description(info.get("description"))
+
+
+def parse_lang_prefs(lang_arg) -> list:
+    """Parse comma-separated language preferences while preserving order."""
+    prefs = []
+    for part in (lang_arg or "en").split(","):
+        code = part.strip()
+        if code and code not in prefs:
+            prefs.append(code)
+    return prefs or ["en"]
+
+
+def _matching_tracks(track_map: dict, pref: str, info: dict) -> list:
+    keys = list((track_map or {}).keys())
+    if pref.lower() == "auto":
+        orig = info.get("language")
+        if isinstance(orig, str) and orig.strip():
+            target = orig.strip()
+            matches = [c for c in keys if c == target or c.startswith(target + "-")]
+            if matches:
+                return sorted(matches, key=lambda c: (c != target, c))
+        return sorted(keys, key=lambda c: (not c.endswith("-orig"), c))
+    return sorted(
+        [c for c in keys if c == pref or c.startswith(pref + "-")],
+        key=lambda c: (c != pref, c),
+    )
+
+
+class WhisperUnavailableError(Exception):
+    pass
+
+
+class WhisperTranscriptionError(Exception):
+    pass
+
+
+def transcribe_with_whisper(url, info, workdir, model="base", lang=None,
+                            cookies_from_browser=None):
+    """Opt-in local Whisper transcription fallback for captionless videos."""
+    backend = find_whisper_backend()
+    if backend is None:
+        raise WhisperUnavailableError(
+            "no local Whisper backend found. Install one of: "
+            "pipx install openai-whisper, pip install faster-whisper, or brew install whisper-cpp"
+        )
+    if is_http_url(url):
+        _require_http_url(url)
+    prefs = parse_lang_prefs(lang) if lang else []
+    explicit_lang = prefs[0] if len(prefs) == 1 and prefs[0].lower() != "auto" else None
+    chapters = info.get("chapters") or []
+    chapter_starts = sorted(ch["start_time"] for ch in chapters)
+
+    with tempfile.TemporaryDirectory(dir=workdir) as tmpdir:
+        tmp = Path(tmpdir)
+        if is_http_url(url):
+            dl = run(
+                ["yt-dlp", "-f", "ba/b", "--no-playlist", "--no-warnings",
+                 *_cookie_args(cookies_from_browser),
+                 "-o", str(tmp / "audio.%(ext)s"), "--", url],
+                timeout=WHISPER_TIMEOUT_S,
+            )
+            if dl.returncode != 0:
+                raise WhisperTranscriptionError(
+                    f"audio download failed: {_format_ytdlp_error(dl.stderr)}"
+                )
+            audio_candidates = sorted(tmp.glob("audio.*"))
+            if not audio_candidates:
+                raise WhisperTranscriptionError("yt-dlp did not write an audio file")
+            audio_path = audio_candidates[0]
+        else:
+            audio_path = Path(url)
+            if not audio_path.is_file():
+                raise WhisperTranscriptionError(f"local media file not found: {audio_path}")
+
+        if backend == "whisper":
+            cmd = ["whisper", str(audio_path), "--model", model,
+                   "--output_format", "vtt", "--output_dir", str(tmp)]
+            if explicit_lang:
+                cmd.extend(["--language", explicit_lang])
+            res = run(cmd, timeout=WHISPER_TIMEOUT_S)
+            if res.returncode != 0:
+                raise WhisperTranscriptionError(
+                    f"whisper failed: {res.stderr.strip()[-600:]}"
+                )
+            vtts = sorted(tmp.glob("*.vtt"))
+            if not vtts:
+                raise WhisperTranscriptionError("whisper produced no VTT file")
+            events = parse_vtt(vtts[0], chapter_starts)
+        elif backend == "whisper-cli":
+            out_prefix = tmp / "transcript"
+            cmd = ["whisper-cli", "-m", model, "-f", str(audio_path),
+                   "-ovtt", "-of", str(out_prefix)]
+            if explicit_lang:
+                cmd.extend(["-l", explicit_lang])
+            res = run(cmd, timeout=WHISPER_TIMEOUT_S)
+            if res.returncode != 0:
+                raise WhisperTranscriptionError(
+                    f"whisper-cli failed: {res.stderr.strip()[-600:]}"
+                )
+            vtt_path = tmp / "transcript.vtt"
+            if not vtt_path.is_file():
+                raise WhisperTranscriptionError("whisper-cli produced no transcript.vtt")
+            events = parse_vtt(vtt_path, chapter_starts)
+        else:
+            try:
+                from faster_whisper import WhisperModel
+                wm = WhisperModel(model)
+                kwargs = {"language": explicit_lang} if explicit_lang else {}
+                segments, _ = wm.transcribe(str(audio_path), **kwargs)
+                events = [(float(seg.start), seg.text.strip())
+                          for seg in segments if seg.text and seg.text.strip()]
+            except Exception as exc:
+                raise WhisperTranscriptionError(f"faster-whisper failed: {exc}")
+
+    if not events:
+        raise WhisperTranscriptionError("whisper produced an empty transcript")
+    detected_lang = explicit_lang or info.get("language") or "unknown"
+    return CaptionTrack(events, "whisper", detected_lang, "vtt")
+
+
+def _cache_path(workdir: Path, key: str) -> Path:
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    return workdir / "cache" / f"{digest}.json"
+
+
+def _load_cache(path: Path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        source = data.get("source")
+        section = data.get("section")
+        if (isinstance(source, dict) and source.get("caption_status") == "ok"
+                and isinstance(section, str)):
+            return source, section
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None
+    return None
+
+
+def _save_cache(path: Path, source: dict, section: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with open(fd, "w", encoding="utf-8") as fh:
+            json.dump({"source": source, "section": section}, fh, ensure_ascii=False)
+        tmp_path.replace(path)
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+
+
 def download_captions(url, info, lang, workdir, cookies_from_browser=None):
-    """Try advertised tracks, preferring manual captions and exact language matches."""
+    """Try advertised tracks across language preferences (manual before auto)."""
     _require_http_url(url)
     failures = []
+    attempted = set()
     cookie_flags = _cookie_args(cookies_from_browser)
-    for key, flag, kind in (("subtitles", "--write-subs", "manual"),
-                            ("automatic_captions", "--write-auto-subs", "auto")):
-        tracks = [code for code in (info.get(key) or {})
-                  if code == lang or code.startswith(lang + "-")]
-        for code in sorted(tracks, key=lambda c: (c != lang, c)):
-            with tempfile.TemporaryDirectory(dir=workdir) as attempt:
-                dest = Path(attempt)
-                other_off = "--no-write-auto-subs" if kind == "manual" else "--no-write-subs"
-                result = run(["yt-dlp", "--skip-download", "--no-playlist", other_off, flag,
-                              *cookie_flags, "--sub-langs", re.escape(code),
-                              "--sub-format", "json3/vtt/srt",
-                              "-o", str(dest / "%(id)s.%(ext)s"), "--", url])
-                path = None
-                ext = None
-                if result.returncode == 0:
-                    for candidate in ("json3", "vtt", "srt"):
-                        exact = dest / f"{info['id']}.{code}.{candidate}"
-                        if exact.is_file():
-                            path, ext = exact, candidate
-                            break
-                        matches = sorted(dest.glob(f"*.{candidate}"))
-                        if matches:
-                            path, ext = matches[0], candidate
-                            break
-                if path is not None:
-                    try:
-                        chapters = info.get("chapters") or []
-                        events = parse_subtitle_file(
-                            path, sorted(ch["start_time"] for ch in chapters)
-                        )
-                        if not events:
-                            raise ValueError("empty transcript")
-                    except (ValueError, TypeError, KeyError, AttributeError,
-                            OSError, UnicodeDecodeError) as exc:
-                        failures.append(f"{kind}/{code}: invalid captions ({exc})")
-                        continue
-                    path.replace(workdir / path.name)
-                    return CaptionTrack(events, kind, code, ext)
-                err_detail = _format_ytdlp_error(result.stderr)
-                suffix = f" ({err_detail})" if err_detail else ""
-                failures.append(
-                    f"{kind}/{code}: download returned {result.returncode}, "
-                    f"no usable subtitle file{suffix}"
-                )
+    for pref in parse_lang_prefs(lang):
+        for key, flag, kind in (("subtitles", "--write-subs", "manual"),
+                                ("automatic_captions", "--write-auto-subs", "auto")):
+            tracks = _matching_tracks(info.get(key) or {}, pref, info)
+            for code in tracks:
+                if (kind, code) in attempted:
+                    continue
+                attempted.add((kind, code))
+                with tempfile.TemporaryDirectory(dir=workdir) as attempt:
+                    dest = Path(attempt)
+                    other_off = "--no-write-auto-subs" if kind == "manual" else "--no-write-subs"
+                    result = run(["yt-dlp", "--skip-download", "--no-playlist", other_off, flag,
+                                  *cookie_flags, "--sub-langs", re.escape(code),
+                                  "--sub-format", "json3/vtt/srt",
+                                  "-o", str(dest / "%(id)s.%(ext)s"), "--", url])
+                    path = None
+                    ext = None
+                    if result.returncode == 0:
+                        for candidate in ("json3", "vtt", "srt"):
+                            exact = dest / f"{info['id']}.{code}.{candidate}"
+                            if exact.is_file():
+                                path, ext = exact, candidate
+                                break
+                            matches = sorted(dest.glob(f"*.{candidate}"))
+                            if matches:
+                                path, ext = matches[0], candidate
+                                break
+                    if path is not None:
+                        try:
+                            chapters = info.get("chapters") or []
+                            events = parse_subtitle_file(
+                                path, sorted(ch["start_time"] for ch in chapters)
+                            )
+                            if not events:
+                                raise ValueError("empty transcript")
+                        except (ValueError, TypeError, KeyError, AttributeError,
+                                OSError, UnicodeDecodeError) as exc:
+                            failures.append(f"{kind}/{code}: invalid captions ({exc})")
+                            continue
+                        path.replace(workdir / path.name)
+                        return CaptionTrack(events, kind, code, ext)
+                    err_detail = _format_ytdlp_error(result.stderr)
+                    suffix = f" ({err_detail})" if err_detail else ""
+                    failures.append(
+                        f"{kind}/{code}: download returned {result.returncode}, "
+                        f"no usable subtitle file{suffix}"
+                    )
     if failures:
         raise CaptionDownloadError("; ".join(failures))
     return None
@@ -475,9 +701,17 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("urls", nargs="*", help="YouTube URLs or local subtitle files (.json3, .vtt, .srt)")
     ap.add_argument("--lang", default=None,
-                    help="caption language code (default: en for YouTube; header/unspecified for local files)")
+                    help="caption language code(s), comma-separated or 'auto' (default: en for YouTube; header/unspecified for local files)")
     ap.add_argument("--workdir", default=None, help="output work directory")
     ap.add_argument("--max-videos", type=int, default=25, help="playlist cap (default: 25)")
+    ap.add_argument("--min-duration", type=int, default=0,
+                    help="skip remote videos shorter than N seconds (e.g. 60 to skip Shorts)")
+    ap.add_argument("--resume", action="store_true",
+                    help="reuse cached per-source results in --workdir when retrying a playlist")
+    ap.add_argument("--whisper", action="store_true",
+                    help="opt-in local Whisper fallback when no caption track exists")
+    ap.add_argument("--whisper-model", default="base",
+                    help="Whisper model name or local ggml model path (default: base)")
     ap.add_argument("--cookies-from-browser", default=None,
                     help="browser for yt-dlp cookie auth (e.g. chrome, firefox, safari)")
     ap.add_argument("--title", default=None,
@@ -487,6 +721,13 @@ def main():
     ap.add_argument("--max-results", type=int, default=8, help="search result count (default: 8)")
     ap.add_argument("--check", action="store_true", help="verify environment and exit")
     args = ap.parse_args()
+
+    if args.min_duration < 0:
+        ap.error("--min-duration must be >= 0")
+    if args.resume and not args.workdir:
+        ap.error("--resume requires --workdir")
+    if args.whisper_model.startswith("-") or not WHISPER_MODEL_RE.match(args.whisper_model):
+        ap.error("invalid --whisper-model value")
 
     if args.check:
         check_env()
@@ -541,6 +782,26 @@ def main():
     print(f"Videos to process: {len(work_items)}", file=sys.stderr)
 
     for i, (item_kind, target) in enumerate(work_items, 1):
+        cache_key = json.dumps([
+            item_kind,
+            str(target),
+            remote_lang if item_kind == "remote" else (args.lang or ""),
+            bool(args.whisper),
+            args.whisper_model if args.whisper else "",
+            args.min_duration,
+            args.title or "",
+        ])
+        cache_file = _cache_path(workdir, cache_key)
+        if args.resume:
+            cached = _load_cache(cache_file)
+            if cached is not None:
+                c_source, c_section = cached
+                sources.append(c_source)
+                sections.append(c_section)
+                print(f"[{i}/{len(work_items)}] CACHED: {c_source.get('title') or target}",
+                      file=sys.stderr)
+                continue
+
         if item_kind == "local":
             local_path = target
             title = args.title or local_path.stem
@@ -584,7 +845,8 @@ def main():
                 "chapters": [],
             }
             paras = events_to_paragraphs(events, mark_cues=True)
-            sections.append(render_video(info, paras, "local"))
+            section = render_video(info, paras, "local")
+            sections.append(section)
             source.update(
                 duration_s=duration_s,
                 captions="local",
@@ -592,6 +854,8 @@ def main():
                 caption_status="ok",
                 words=sum(len(text.split()) for _, text in events),
             )
+            if args.workdir:
+                _save_cache(cache_file, source, section)
             continue
 
         vurl = target
@@ -614,11 +878,30 @@ def main():
             print(f"[{i}/{len(work_items)}] SKIPPED ({vurl}): {exc}", file=sys.stderr)
             continue
         vid, title = info.get("id", f"v{i}"), info.get("title", "Untitled")
-        print(f"[{i}/{len(work_items)}] {title}", file=sys.stderr)
+        duration = info.get("duration")
+        if args.min_duration > 0 and duration is not None and duration < args.min_duration:
+            sources.append({
+                "id": vid,
+                "title": title,
+                "url": info.get("webpage_url", vurl),
+                "channel": info.get("uploader"),
+                "duration_s": duration,
+                "captions": None,
+                "caption_language": None,
+                "caption_status": "skipped_short",
+                "caption_error": f"duration {duration}s < --min-duration {args.min_duration}s",
+                "words": 0,
+                "chapters": [],
+            })
+            print(f"[{i}/{len(work_items)}] SKIPPED (short {duration}s): {title}", file=sys.stderr)
+            continue
 
-        chapters = info.get("chapters") or []
+        print(f"[{i}/{len(work_items)}] {title}", file=sys.stderr)
+        chapters = resolve_chapters(info)
+        if chapters and not info.get("chapters"):
+            info = dict(info, chapters=chapters)
         source = {"id": vid, "title": title, "url": info.get("webpage_url", vurl),
-                  "channel": info.get("uploader"), "duration_s": info.get("duration"),
+                  "channel": info.get("uploader"), "duration_s": duration,
                   "captions": None, "caption_language": None, "words": 0,
                   "chapters": [c.get("title") for c in chapters]}
         sources.append(source)
@@ -632,15 +915,30 @@ def main():
             print(f"  WARNING: {exc}", file=sys.stderr)
             continue
         if track is None:
-            source["caption_status"] = "unavailable"
-            print(f"  No '{remote_lang}' caption track advertised for {title}", file=sys.stderr)
-            continue
+            if args.whisper:
+                try:
+                    track = transcribe_with_whisper(
+                        vurl, info, workdir, model=args.whisper_model,
+                        lang=remote_lang, cookies_from_browser=args.cookies_from_browser,
+                    )
+                except (WhisperUnavailableError, WhisperTranscriptionError) as exc:
+                    source.update(caption_status="whisper_failed", caption_error=str(exc))
+                    print(f"  WARNING: {exc}", file=sys.stderr)
+                    continue
+                source["whisper_model"] = args.whisper_model
+            else:
+                source["caption_status"] = "unavailable"
+                print(f"  No '{remote_lang}' caption track advertised for {title}", file=sys.stderr)
+                continue
         starts = sorted(ch["start_time"] for ch in chapters)
         paras = events_to_paragraphs(track.events, starts, mark_cues=True)
-        sections.append(render_video(info, paras, track.kind))
+        section = render_video(info, paras, track.kind)
+        sections.append(section)
         source.update(captions=track.kind, caption_language=track.language,
                       caption_format=track.fmt, caption_status="ok",
                       words=sum(len(text.split()) for _, text in track.events))
+        if args.workdir:
+            _save_cache(cache_file, source, section)
 
     full_text = workdir / "full_text.txt"
     full_text.write_text("\n".join(sections), encoding="utf-8")
