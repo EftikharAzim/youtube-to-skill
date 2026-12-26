@@ -199,6 +199,29 @@ class TestValidateSkill(unittest.TestCase):
             self.assertEqual(report2["errors"], [])
             self.assertEqual(report2["warnings"], [])
 
+    def test_inline_watch_mention_in_prose_does_not_false_positive(self):
+        with tempfile.TemporaryDirectory() as td:
+            skill = make_valid_kb(Path(td))
+            ch = skill / "chapters" / "ch01-intro.md"
+            ch.write_text(
+                "# Chapter 1\n\n"
+                "**Watch**: https://example.test/watch?v=1&t=0s\n\n"
+                "Add a **Watch**: link at the top. Point (0:10).\n",
+                encoding="utf-8",
+            )
+            report = vs.validate_skill(skill)
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(report["warnings"], [])
+
+            ch.write_text(
+                "# Chapter 1\n\n"
+                "Mention **Watch**: not-a-url inline. Point (0:10).\n",
+                encoding="utf-8",
+            )
+            report2 = vs.validate_skill(skill)
+            self.assertEqual(report2["errors"], [])
+            self.assertTrue(any("missing '**Watch**:' source link" in w for w in report2["warnings"]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-extract_frames.py — extract slide-change keyframes from a YouTube video or
+extract_frames.py - extract slide-change keyframes from a YouTube video or
 local video file for the youtube-to-skill visual pass.
 
 Requires ffmpeg and ffprobe on PATH, plus yt-dlp for remote URLs.
@@ -9,8 +9,8 @@ The agent later Reads these frames as images and transcribes slides, on-screen
 code, tables, and diagrams into the generated chapter files.
 
 Outputs (in --workdir/frames_<video_id>/):
-  f0001.jpg, f0002.jpg, ...   — one frame per detected scene change
-  frames.json                 — [{file, t_seconds, ts, url}] mapping frames to timestamps
+  f0001.jpg, f0002.jpg, ...   - one frame per detected scene change
+  frames.json                 - [{file, t_seconds, ts, url}] mapping frames to timestamps
 
 Usage:
   python3 extract_frames.py URL_OR_FILE [--workdir DIR] [--height 720]
@@ -55,6 +55,15 @@ def build_frame_url(source_url: str, vid_id: str, t_seconds: float, is_local: bo
     return f"{base}#t={int(t_seconds)}s"
 
 
+def _configure_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def die(msg: str, code: int = 1):
     print(f"ERROR: {msg}", file=sys.stderr)
     sys.exit(code)
@@ -97,7 +106,7 @@ def check_env():
         if path:
             print(f"{tool} : OK at {path}")
         else:
-            print(f"{tool} : MISSING → install with: {hint}")
+            print(f"{tool} : MISSING -> install with: {hint}")
             ok = False
     sys.exit(0 if ok else 1)
 
@@ -136,7 +145,7 @@ def download_video(url: str, height: int, workdir: Path, start=0, end=None,
     """Download video-only stream capped at `height` (no audio needed for frames).
 
     Verifies the download against yt-dlp's own reported duration and retries once
-    on a truncated/corrupt result — long-lecture downloads over a real network
+    on a truncated/corrupt result - long-lecture downloads over a real network
     intermittently truncate, which silently produces garbage/wrong-looking frames
     downstream if left unchecked (observed in production: a 66min video yielding
     6 frames of unrelated content).
@@ -176,13 +185,13 @@ def download_video(url: str, height: int, workdir: Path, start=0, end=None,
         actual = probe_duration(path)
         if expected and actual and actual < 0.8 * expected:
             print(f"WARNING: downloaded duration {actual:.0f}s is far short of expected "
-                  f"{expected:.0f}s (attempt {attempt}) — likely a truncated download.",
+                  f"{expected:.0f}s (attempt {attempt}) - likely a truncated download.",
                   file=sys.stderr)
             if attempt == 1:
                 path.unlink(missing_ok=True)
                 continue
             die(f"download truncated after retry: got {actual:.0f}s, expected ~{expected:.0f}s. "
-                f"Re-run, or investigate network/yt-dlp — do NOT trust frames extracted from this file.")
+                f"Re-run, or investigate network/yt-dlp - do NOT trust frames extracted from this file.")
         return path
 
     die("download failed after retry")
@@ -207,7 +216,7 @@ def select_frames(video: Path, frames_dir: Path, selector: str,
     times = [float(m) for m in re.findall(r"\bpts_time:\s*([^\s]+)", p.stderr)]
     files = sorted(frames_dir.glob("f*.jpg"))
     if len(times) != len(files):
-        die(f"ffmpeg wrote {len(files)} frames but showinfo reported {len(times)} timestamps — "
+        die(f"ffmpeg wrote {len(files)} frames but showinfo reported {len(times)} timestamps - "
             f"frame-to-timestamp alignment cannot be trusted, so slide citations would be wrong. "
             f"Try a different --scene value, or report this with the video URL.")
     return list(zip(files, times))
@@ -240,6 +249,7 @@ def subsample(frames: list, max_frames: int) -> list:
 
 
 def main():
+    _configure_stdio()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("url", nargs="?", help="YouTube video URL or local video file path")
     ap.add_argument("--workdir", default=None)
@@ -309,10 +319,10 @@ def main():
                                     input_args=seek_args, normalize_pts=True)
             duration = clip_duration
         else:
-            print("Detecting scene changes…", file=sys.stderr)
+            print("Detecting scene changes...", file=sys.stderr)
             frames = select_frames(video, frames_dir, f"eq(n,0)+gt(scene,{args.scene})")
     else:
-        print("Downloading video stream…", file=sys.stderr)
+        print("Downloading video stream...", file=sys.stderr)
         video = download_video(args.url, args.height, workdir, start, args.end,
                                cookies_from_browser=args.cookies_from_browser)
         vid_id = re.sub(r"^video_|\.[^.]+$", "", video.name)
@@ -327,7 +337,7 @@ def main():
                 duration = min(duration, args.end - start)
             frames = uniform_sample(video, frames_dir, duration, args.max_frames)
         else:
-            print("Detecting scene changes…", file=sys.stderr)
+            print("Detecting scene changes...", file=sys.stderr)
             frames = select_frames(video, frames_dir, f"eq(n,0)+gt(scene,{args.scene})")
     total_detected = len(frames)
     fallback_used = False
@@ -341,7 +351,7 @@ def main():
     too_sparse = duration > 300 and len(frames) < max(3, round(duration / 600))
     if not ranged and duration > 60 and (too_sparse or coverage_ratio < 0.5):
         print(f"WARNING: scene detection only found {total_detected} frame(s) covering "
-              f"{coverage_ratio:.0%} of the {duration:.0f}s video — falling back to uniform "
+              f"{coverage_ratio:.0%} of the {duration:.0f}s video - falling back to uniform "
               f"time-sampling instead of trusting sparse/clustered scene-change output.",
               file=sys.stderr)
         target = min(args.max_frames, max(10, round(duration / 90)))

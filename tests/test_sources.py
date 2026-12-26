@@ -6,6 +6,7 @@ import functools
 import http.server
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -53,6 +54,26 @@ class TestDescriptionChapters(unittest.TestCase):
         existing = [{"start_time": 0, "title": "Official"}]
         info = {"chapters": existing, "description": "00:00 Intro\n01:00 Next"}
         self.assertEqual(ft.resolve_chapters(info), existing)
+
+    def test_rejects_chapters_beyond_video_duration(self):
+        desc_only_schedule = "10:00 Doors open\n11:00 Keynote"
+        self.assertEqual(ft.chapters_from_description(desc_only_schedule, duration=300), [])
+
+        mixed = "\n".join([
+            "10:00 Doors open",
+            "11:00 Keynote",
+            "",
+            "Chapters:",
+            "00:00 Intro",
+            "02:00 Demo",
+        ])
+        expected = [
+            {"start_time": 0, "title": "Intro"},
+            {"start_time": 120, "title": "Demo"},
+        ]
+        self.assertEqual(ft.chapters_from_description(mixed, duration=300), expected)
+        info = {"description": desc_only_schedule, "duration": 300}
+        self.assertEqual(ft.resolve_chapters(info), [])
 
 
 class TestCaptions(unittest.TestCase):
@@ -536,6 +557,250 @@ class TestCaptions(unittest.TestCase):
         with patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
                 ft.main()
+
+    def test_auto_lang_caps_fallback_and_aborts_on_429(self):
+        many_tracks = {f"lang{i:02d}": [] for i in range(50)}
+        info_no_lang = {
+            "id": "many",
+            "title": "Many",
+            "language": None,
+            "subtitles": {},
+            "automatic_captions": many_tracks,
+        }
+        seen = []
+
+        def fail_download(cmd):
+            seen.append(cmd[cmd.index("--sub-langs") + 1])
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="not available")
+
+        with patch.object(ft, "run", side_effect=fail_download):
+            with self.assertRaises(ft.CaptionDownloadError):
+                ft.download_captions("https://example.test/many", info_no_lang, "auto", self.work)
+        self.assertEqual(len(seen), ft.AUTO_FALLBACK_TRACK_LIMIT)
+
+        with_orig = dict(many_tracks)
+        with_orig["ja-orig"] = []
+        info_orig = dict(info_no_lang, automatic_captions=with_orig)
+        seen_orig = []
+
+        def download_orig(cmd):
+            code = cmd[cmd.index("--sub-langs") + 1]
+            seen_orig.append(code)
+            out = Path(cmd[cmd.index("-o") + 1]).parent / f"many.{code}.json3"
+            out.write_text('{"events":[{"tStartMs":0,"segs":[{"utf8":"orig"}]}]}', encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with patch.object(ft, "run", side_effect=download_orig):
+            track = ft.download_captions("https://example.test/many", info_orig, "auto", self.work)
+        self.assertEqual(seen_orig, ["ja\\-orig"])
+        self.assertEqual(track.language, "ja-orig")
+
+        info_es = {
+            "id": "esvid",
+            "title": "Spanish",
+            "language": "es",
+            "subtitles": {"fr": []},
+            "automatic_captions": {"es-orig": [], "fr": []},
+        }
+        seen_es = []
+
+        def download_es(cmd):
+            code = cmd[cmd.index("--sub-langs") + 1]
+            seen_es.append(code)
+            out = Path(cmd[cmd.index("-o") + 1]).parent / f"esvid.{code}.json3"
+            out.write_text('{"events":[{"tStartMs":0,"segs":[{"utf8":"hola"}]}]}', encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with patch.object(ft, "run", side_effect=download_es):
+            track_es = ft.download_captions("https://example.test/es", info_es, "auto", self.work)
+        self.assertEqual(seen_es, ["es\\-orig"])
+        self.assertEqual((track_es.kind, track_es.language), ("auto", "es-orig"))
+
+        info_429 = {
+            "id": "rl",
+            "title": "Rate Limited",
+            "subtitles": {"en": [], "es": [], "fr": []},
+            "automatic_captions": {},
+        }
+        seen_429 = []
+
+        def fail_429(cmd):
+            seen_429.append(cmd[cmd.index("--sub-langs") + 1])
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="", stderr="ERROR: HTTP Error 429: Too Many Requests"
+            )
+
+        with patch.object(ft, "run", side_effect=fail_429):
+            with self.assertRaises(ft.CaptionDownloadError) as ctx:
+                ft.download_captions("https://example.test/rl", info_429, "en,es,fr", self.work)
+        self.assertEqual(len(seen_429), 1)
+        self.assertIn("429", str(ctx.exception))
+
+    def test_resume_invalidates_edited_local_file_and_cleans_cache_tmp(self):
+        vtt = self.work / "notes.vtt"
+        vtt.write_text("WEBVTT\n\n00:00.000 --> 00:01.000\nversion one\n", encoding="utf-8")
+        argv = ["fetch_transcript.py", str(vtt), "--workdir", str(self.work)]
+        with patch.object(sys, "argv", argv), \
+                patch.object(ft.shutil, "which", return_value=None), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ft.main()
+        self.assertIn("version one", (self.work / "full_text.txt").read_text(encoding="utf-8"))
+
+        vtt.write_text(
+            "WEBVTT\n\n00:00.000 --> 00:01.000\nversion two updated content\n",
+            encoding="utf-8",
+        )
+        with patch.object(sys, "argv", argv + ["--resume"]), \
+                patch.object(ft.shutil, "which", return_value=None), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ft.main()
+        self.assertIn(
+            "version two updated content",
+            (self.work / "full_text.txt").read_text(encoding="utf-8"),
+        )
+
+        cache_dir = self.work / "cache"
+        with self.assertRaises(TypeError):
+            ft._save_cache(cache_dir / "bad.json", {"bad": object()}, "section")
+        self.assertEqual(list(cache_dir.glob("*.tmp")), [])
+
+    def test_transcribe_with_whisper_backends_and_lang_passthrough(self):
+        self.assertTrue(ft._is_valid_whisper_model(r"C:\Users\me\My Models\ggml-base.bin"))
+        self.assertTrue(ft._is_valid_whisper_model("base"))
+        for bad in ("--exec=id", "", "   ", "base\n--bad"):
+            self.assertFalse(ft._is_valid_whisper_model(bad))
+
+        url = "https://example.test/nocaps"
+        no_caps = {"id": "nocaps", "title": "Silent", "subtitles": {}, "automatic_captions": {}}
+        seen_whisper_cmds = []
+
+        def fake_whisper_run(cmd, timeout=ft.CMD_TIMEOUT_S):
+            seen_whisper_cmds.append((cmd, timeout))
+            if cmd[0] == "yt-dlp":
+                self.assertEqual(cmd[-2:], ["--", url])
+                self.assertEqual(timeout, ft.WHISPER_TIMEOUT_S)
+                out_tpl = Path(cmd[cmd.index("-o") + 1])
+                (out_tpl.parent / "audio.webm").write_bytes(b"audio")
+                return subprocess.CompletedProcess(cmd, 0)
+            self.assertEqual(cmd[0], "whisper")
+            self.assertEqual(timeout, ft.WHISPER_TIMEOUT_S)
+            out_dir = Path(cmd[cmd.index("--output_dir") + 1])
+            (out_dir / "audio.vtt").write_text(
+                "WEBVTT\nLanguage: de\n\n00:00.000 --> 00:01.000\nhallo welt\n",
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(cmd, 0)
+
+        argv_auto = ["fetch_transcript.py", url, "--whisper", "--workdir", str(self.work)]
+        with patch.object(sys, "argv", argv_auto), \
+                patch.object(ft.shutil, "which", return_value="yt-dlp"), \
+                patch.object(ft, "list_videos", return_value=[url]), \
+                patch.object(ft, "get_info", return_value=no_caps), \
+                patch.object(ft, "find_whisper_backend", return_value="whisper"), \
+                patch.object(ft, "run", side_effect=fake_whisper_run), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ft.main()
+        whisper_auto_cmd = [cmd for cmd, _ in seen_whisper_cmds if cmd[0] == "whisper"][0]
+        self.assertNotIn("--language", whisper_auto_cmd)
+        self.assertEqual(self.source()["caption_language"], "de")
+        self.assertIn("hallo welt", (self.work / "full_text.txt").read_text(encoding="utf-8"))
+
+        seen_whisper_cmds.clear()
+        argv_es = ["fetch_transcript.py", url, "--whisper", "--lang", "es", "--workdir", str(self.work)]
+        with patch.object(sys, "argv", argv_es), \
+                patch.object(ft.shutil, "which", return_value="yt-dlp"), \
+                patch.object(ft, "list_videos", return_value=[url]), \
+                patch.object(ft, "get_info", return_value=no_caps), \
+                patch.object(ft, "find_whisper_backend", return_value="whisper"), \
+                patch.object(ft, "run", side_effect=fake_whisper_run), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ft.main()
+        whisper_es_cmd = [cmd for cmd, _ in seen_whisper_cmds if cmd[0] == "whisper"][0]
+        self.assertEqual(whisper_es_cmd[whisper_es_cmd.index("--language") + 1], "es")
+
+        local_audio = self.work / "sample.wav"
+        local_audio.write_bytes(b"wav")
+        with patch.object(ft, "find_whisper_backend", return_value="whisper-cli"), \
+                patch.object(ft, "run", side_effect=AssertionError("must not run")):
+            with self.assertRaises(ft.WhisperTranscriptionError) as ctx_cli:
+                ft.transcribe_with_whisper(str(local_audio), no_caps, self.work, model="base")
+        self.assertIn("local ggml model file path", str(ctx_cli.exception))
+
+        model_file = self.work / "ggml-base.bin"
+        model_file.write_bytes(b"bin")
+        seen_cli = []
+
+        def fake_cli_run(cmd, timeout=ft.CMD_TIMEOUT_S):
+            seen_cli.append((cmd, timeout))
+            prefix = Path(cmd[cmd.index("-of") + 1])
+            prefix.with_suffix(".vtt").write_text(
+                "WEBVTT\n\n00:00.000 --> 00:01.000\ncli line\n",
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with patch.object(ft, "find_whisper_backend", return_value="whisper-cli"), \
+                patch.object(ft, "run", side_effect=fake_cli_run):
+            cli_track = ft.transcribe_with_whisper(
+                str(local_audio), no_caps, self.work, model=str(model_file)
+            )
+        self.assertEqual(seen_cli[0][0][:3], ["whisper-cli", "-m", str(model_file)])
+        self.assertIn("-ovtt", seen_cli[0][0])
+        self.assertEqual(cli_track.events, [(0.0, "cli line")])
+
+        seen_fw = []
+
+        def fake_fw_run(cmd, timeout=ft.CMD_TIMEOUT_S):
+            seen_fw.append((cmd, timeout))
+            out_json = Path(cmd[6])
+            out_json.write_text(
+                json.dumps({"language": "ja", "events": [[1.5, "konnichiwa"]]}),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with patch.object(ft, "find_whisper_backend", return_value="faster_whisper"), \
+                patch.object(ft, "run", side_effect=fake_fw_run):
+            fw_track = ft.transcribe_with_whisper(str(local_audio), no_caps, self.work, model="base")
+        self.assertEqual(seen_fw[0][0][:2], [sys.executable, "-c"])
+        self.assertEqual(seen_fw[0][1], ft.WHISPER_TIMEOUT_S)
+        self.assertEqual(fw_track, ft.CaptionTrack([(1.5, "konnichiwa")], "whisper", "ja", "json"))
+
+        def fake_fw_timeout(cmd, timeout=ft.CMD_TIMEOUT_S):
+            return subprocess.CompletedProcess(cmd, 124, stdout="", stderr="command timed out after 600s")
+
+        with patch.object(ft, "find_whisper_backend", return_value="faster_whisper"), \
+                patch.object(ft, "run", side_effect=fake_fw_timeout):
+            with self.assertRaises(ft.WhisperTranscriptionError) as ctx_fw:
+                ft.transcribe_with_whisper(str(local_audio), no_caps, self.work, model="base")
+        self.assertIn("timed out", str(ctx_fw.exception))
+
+    def test_windows_cp1252_help_and_unicode_title(self):
+        env = dict(os.environ, PYTHONIOENCODING="cp1252")
+        for script in ("fetch_transcript.py", "extract_frames.py", "validate_skill.py"):
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / script), "--help"],
+                capture_output=True, text=True, encoding="cp1252", env=env,
+            )
+            self.assertEqual(proc.returncode, 0, f"{script}: {proc.stderr}")
+            if script == "fetch_transcript.py":
+                self.assertIn("->", proc.stdout)
+
+        vtt = self.work / "unicode.vtt"
+        vtt.write_text("WEBVTT\n\n00:00.000 --> 00:01.000\nhello\n", encoding="utf-8")
+        title = "日本語 → demo"
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "fetch_transcript.py"),
+             str(vtt), "--title", title, "--workdir", str(self.work)],
+            capture_output=True, text=True, encoding="cp1252", env=env,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        meta = json.loads((self.work / "metadata.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["sources"][0]["title"], title)
 
 
 class TestFrameRange(unittest.TestCase):

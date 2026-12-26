@@ -2,6 +2,19 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with semantic versioning.
 
+## [1.2.1] - 2026-12-26
+
+### Fixed
+- Windows `cp1252` console crash when running `yt-skill-fetch --help` (and non-ASCII output across `fetch_transcript.py`, `extract_frames.py`, and `validate_skill.py`): replaced non-ASCII arrows/dashes/ellipses in docstrings and status strings with ASCII, reconfigured stdio streams with `errors="replace"`, and emitted ASCII-safe JSON escapes for `--search` output on stdout.
+- Whisper now leaves `--language` unset so it auto-detects language when `--lang` is omitted (passing `--lang` explicitly still forwards `--language`).
+- `whisper-cli` now fails before downloading audio when `--whisper-model` is not an existing local ggml model file path, and model validation accepts Windows paths containing `:`, `\`, and spaces while rejecting empty strings, leading `-`, and control characters.
+- `faster-whisper` now runs in a subprocess bounded by `WHISPER_TIMEOUT_S` (600s) instead of running unbounded in-process, and records the language returned by `faster-whisper`.
+- `--lang auto` now caps fallback caption attempts to 3 tracks when `info["language"]` is missing (preferring `*-orig`), avoids unrelated manual tracks when the video's reported language exists on another track list, and stops retrying immediately on HTTP 429 or bot-gate errors.
+- `--resume` now includes resolved path, file size, and mtime in the cache key for local subtitle files so edits invalidate stale cache entries, and includes `--lang` for Whisper runs.
+- `_save_cache()` now removes temporary `.tmp` files on any exception (not only `OSError`).
+- `chapters_from_description()` now rejects chapter blocks with timestamps at or after the video's `duration` when `duration` is known.
+- `validate_skill.py` now anchors `**Watch**:` checks to the start of a line so inline prose mentions do not trigger false URL errors.
+
 ## [1.2.0] - 2026-12-26
 
 ### Added

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "youtube-to-skill"
-version = "1.2.0"
+version = "1.2.1"
 description = "Standalone helpers for turning videos into structured skills"
 readme = "README.md"
 requires-python = ">=3.8"
